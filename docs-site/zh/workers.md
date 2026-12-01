@@ -1,6 +1,6 @@
 # 工人选择与登录
 
-`broco` 让本机已登录的各个 harness 全对称互通：任意主 Agent 都可以按需把任务交给 `claude`、`codex`、`cursor-agent`、`pi:<厂商>`、`custom:<名称>` 或 [`agy`](#agy)（注意：Google 消费者订阅禁止由第三方 Agent 驱动 `agy`）。所有内置协作者均以隔离本地子进程直接运行本机官方 CLI，复用你现有的登录态。派活前先读[工人花名册](roster.md)。
+`broco` 让本机已登录的各个 harness 全对称互通：任意主 Agent 都可以按需把任务交给 `claude`、`codex`、`agy`、`cursor-agent`、`pi:<厂商>` 或 `custom:<名称>`。所有内置协作者均以隔离本地子进程直接运行本机官方 CLI，复用你现有的登录态。派活前先读[工人花名册](roster.md)。
 
 ## 原生 Claude（`claude`）
 
@@ -32,10 +32,10 @@ codex login status
 
 ## agy
 
-> [!WARNING]
-> Google 消费者订阅方案（Free、Google AI Plus、Pro、Ultra）不允许由第三方 Agent（如 Claude Code、Codex）驱动 Antigravity CLI（`agy`），且已有封号先例。`broco` 会在 `broco setup`、`broco roster` 以及单次会话首次派单给 `agy` 时输出非拦截风险提示，不会禁用 `agy`——如需启用请自担风险，且仅建议配合 Gemini API Key 或 Gemini Enterprise / Google Cloud 项目使用。
+> [!NOTE]
+> Google 已于 2026-12-01 更新 [Antigravity 附加服务条款](https://antigravity.google/terms)，明确允许以无头模式运行未修改的 Antigravity harness，或将其作为 tool／subagent 由其他 harness 调用，并明确违规仅影响 Antigravity 访问权限（提供申诉途径），不会波及更广泛的 Google 账号。`broco` 严格守在允许边界内：仅拉起未修改的本机官方 `agy` CLI，不提取 OAuth token、不做裸模型代理；请勿用于多用户账号共享、池化或转售。
 
-配合 Gemini API Key 或 Gemini Enterprise / Google Cloud 项目使用时，`agy` 经 `stdin` 传题，通过 `/usage` 读取多组实时额度（含副组模型额度告警），支持 `text`、`image`、`audio`、`video`、`pdf` 全部五类输入，运行中插话排到下一轮。可用 `agy models` 查看模型。
+`agy` 以**常驻热启动无头进程**（`agy --input-format stream-json --output-format stream-json`）运行，同一会话的连续多轮复用进程免冷启动；切换 `--model`/`--effort` 或执行 `broco done` 时通过关闭 stdin 优雅退出，下次按 `--conversation <id>` 无缝续聊。同时支持 `/usage` 多组实时额度（含副组模型告警）、时间线透出 `subagent_info` 子 Agent 步骤，以及 `text`、`image`、`audio`、`video`、`pdf` 全部五类输入。运行中插话排到下一轮，可用 `agy models` 查看模型。
 
 ## pi（`pi:<厂商>`）
 

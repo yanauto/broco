@@ -50,7 +50,7 @@ broco setup --migrate-cc-bro
 
 - **命名与路径统一**：CLI 命令为 `broco`，数据目录 `~/.broco/`（`$BROCO_HOME`），可选项目标记 `.broco/`，环境变量统一 `BROCO_*`（含时区覆盖 `BROCO_TZ` 与防递归锁 `BROCO_IN_WORKER=1`）。
 - **L0 免 `init`**：不再需要在每个仓库执行 `init`；全局策略在任意目录直接生效，不在仓库生成隐藏文件。已有项目配置继续严格覆盖全局默认。
-- **新增内置 `claude` 工人**：原生 `claude` 与 `codex`、`cursor-agent`、`pi:<厂商>`、`custom:<名称>` 以及 `agy`（仅限 API Key 或企业版，见[风险提示](../workers/#agy)）全对称互通；在 `broco setup` 中由你决定是否放行。
+- **新增内置 `claude` 工人**：原生 `claude` 与 `codex`、`agy`、`cursor-agent`、`pi:<厂商>` 以及 `custom:<名称>` 全对称互通；在 `broco setup` 中由你决定是否放行。
 - **默认跨模型盲审**：`broco review <名字>` 省略 `--by` 时自动挑选与原单不同厂商且额度宽裕的工人。
 - **动态本机时区**：时间按 `BROCO_TZ` → `TZ` → 系统时区解析，不再硬编码 `Asia/Shanghai`。
 

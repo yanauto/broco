@@ -24,12 +24,9 @@ Default to doing quick work yourself or using your host's built-in subagents:
 
 Worker sessions run with `BROCO_IN_WORKER=1`. Inside a worker session, `say`, `review`, `map`, and `retry` are **rejected by default** to prevent recursive dispatch loops. Complete your assigned task and report back to your caller instead; only pass `--allow-nested` when explicitly authorized to orchestrate sub-workers.
 
-## Antigravity (`agy`) Terms-of-Service Warning
+## Antigravity (`agy`) Usage Boundary
 
-Google's consumer plans (Free, AI Plus, Pro, Ultra) do not allow third-party agents to drive the Antigravity CLI; using `agy` as a `broco` worker may get the account suspended. It should only be used with a Gemini API key or a Gemini Enterprise / Google Cloud project (details: `https://broco.yanauto.me/docs/workers/#agy`).
-
-- **Always relay this warning to the user** before allowing `agy` (`setup`, `allow`, `init`) or dispatching work to `agy` (`say`, `map`, `review`).
-- **Prefer other allowed workers** (`pi:<provider>`, `codex`, `claude`, `cursor-agent`) by default unless the user explicitly picks `agy`.
+Google's Antigravity Terms of Service (`https://antigravity.google/terms`, updated 2026-12-01) explicitly permit running the unmodified Antigravity CLI in headless mode and calling it as a tool or subagent from another harness. `broco` spawns the unmodified local `agy` binary over its supported streaming interface without extracting OAuth tokens or proxying raw model inference. Do not repurpose `agy` as a raw LLM proxy or share/pool individual entitlements across multiple users (details: `https://broco.yanauto.me/docs/workers/#agy`).
 
 ## Workflow
 
@@ -49,7 +46,7 @@ Quote names, short prompts, and option values as separate arguments. For multi-l
    - Wait asynchronously using your host's background shell execution (e.g. `run_in_background: true`) with `{{launcher}} wait NAME [TURN] --json`. Event-driven `/wait` wakes immediately on completion and returns `reply`, `task`, `cwd`, `worktree`, `branch`, `changedFiles`, `contextWarning`, `quota`, and `problem`.
    - Read receipts (`queue`, `note`, `rules`, `reminders`, `contextWarning`, `sessionWarning`). If an initial turn failed before binding a native session, use `{{launcher}} retry NAME [--model ID] [--effort LEVEL] [--worker ID] --bg --json` to replay the stored prompt and snapshotted attachments cleanly.
    - Keep context lean: `{{launcher}} ls --active --json`, `{{launcher}} show NAME --compact --json` (or `--turn N`), `{{launcher}} diff NAME [--stat] [--json]`.
-   - Cross-vendor review: `{{launcher}} review NAME [--by OTHER_WORKER] [--model MODEL] [--bg] [--json]` — omitting `--by` automatically selects an allowed worker from a different vendor. Accept writer and reviewer separately with `done`, then remove retained worktrees with `{{launcher}} clean [NAME|PREFIX] [--delete-branch] [--dry-run] --json`.
+   - Cross-vendor blind review: `{{launcher}} review NAME [--by OTHER_WORKER] [--model MODEL] [--with-summary] [--bg] [--json]` — omitting `--by` automatically selects an allowed worker from a different vendor, and the writer's final summary is withheld by default to prevent anchoring (pass `--with-summary` only when you explicitly want the reviewer to read the writer's reply). Accept writer and reviewer separately with `done`, then remove retained worktrees with `{{launcher}} clean [NAME|PREFIX] [--delete-branch] [--dry-run] --json`.
    - Handle `problem.class`: `quota` or `region` -> switch worker and close with `--result blocked`; `policy` -> rephrase; `network` -> `{{launcher}} retry NAME`; `auth` -> ask user to sign in; `context` -> hand off with `{{launcher}} say NEW_NAME "next task..." --from OLD_NAME --worker WORKER --bg --json`. Never record infrastructure blocks as `fail`.
 5. **Direct configuration & audit**:
    - Settings apply immediately, log an audit entry, and print a one-command undo (all accept `--global` or `--project PATH`, plus `--json`):

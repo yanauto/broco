@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.3.0
+
+### English
+
+Released 2026-12-01 — Strict blind cross-vendor review by default, persistent warm Antigravity (`agy`) streaming sessions, URL credential redaction hardening, and interactive homepage walkthrough.
+
+- **Strict blind review by default (`broco review`)**:
+  - `broco review` now **withholds the writer's final reply by default** (`--blind` default, `reviewMode: "blind"` in JSON receipts) so the reviewing model inspects the actual diff against the original task instructions without anchoring on a confident but wrong summary.
+  - Added `--with-summary` as an explicit opt-in flag (for side-by-side A/B comparisons or when you intentionally want the writer's summary included); passing both `--blind` and `--with-summary` is rejected.
+  - Documented the single-pass read-only design principle (no automatic multi-round review-rewrite bloat loops) and format-free stdin piping of non-goals / acceptance criteria (`cat criteria.md | broco say ...`).
+- **Antigravity (`agy`) persistent warm `stream-json` sessions & updated Terms alignment**:
+  - Upgraded `agy` workers to persistent multi-turn headless processes (`agy --input-format stream-json --output-format stream-json`) that reuse a warm subprocess across turns on the same session, gracefully restart with `--conversation <id>` on `--model`/`--effort`/attachment-dir changes, and exit cleanly on `broco done`, idle TTL, or `shutdown`.
+  - Added `subagent_info` event parsing so nested Antigravity subagent steps appear on ticket timelines.
+  - Removed the legacy `agy-tos` runtime warnings across `setup`, `roster`, `say`, `map`, `review`, `SKILL.md`, and docs following Google's 2026-12-01 [Antigravity Terms of Service](https://antigravity.google/terms) update explicitly permitting unmodified headless/subagent invocation from another harness (while keeping clear boundaries against raw model proxying or account pooling).
+- **Security hardening — URL-embedded credential redaction**:
+  - Fixed a gap in `lib/pi-secrets.mjs` where passwords embedded in connection strings (`DATABASE_URL`, `REDIS_URL`, `postgres://user:pass@host`, `mongodb+srv://...`, `amqp://...`) could bypass env-name redaction. Both raw and URL-decoded passwords from env vars plus inline `scheme://user:pass@host` URLs in JSON streams and stderr are now scrubbed before reaching SQLite or logs.
+  - Documented the security boundary between `0o077` Unix socket / Named Pipe control IPC and loopback HTTP credential proxies (`127.0.0.1` for unmodified SDK / `curl` / `*_BASE_URL` compatibility).
+- **Documentation & website**:
+  - Added an interactive zero-install step-through walkthrough to `broco.yanauto.me` and clarified why `broco` beats ad-hoc headless CLI prompts as well as the exact `--from` 5-hour quota handoff context boundary.
+
+### 简体中文
+
+2026-12-01 发布 —— 默认严格纯盲审、Antigravity（`agy`）常驻热启动 `stream-json` 会话、连接串密码脱敏修复与官网交互回放。
+
+- **默认严格纯盲审（`broco review`）**：
+  - `broco review` 默认**剥离写手最终回复**（默认 `--blind`，JSON 回执返回 `reviewMode: "blind"`），迫使审阅端只对照原始任务指令与真实 diff 找 Bug 和范围蔓延，避免被写手自信写错的总结锚定。
+  - 新增显式开关 `--with-summary` 按需附带写手总结（便于做盲审 vs 带总结 A/B 实验）；同时传 `--blind` 与 `--with-summary` 会直接报错拒绝。
+  - 写清刻意只跑单轮只读冷审（避免多轮改写膨胀）的设计原则，以及通过 `stdin` 传入简短非目标／验收标准自动成为盲审标尺的用法。
+- **Antigravity（`agy`）常驻热启动 `stream-json` 会话与最新条款对齐**：
+  - 将 `agy` 工人升级为常驻多轮无头进程（`agy --input-format stream-json --output-format stream-json`），同一会话连续多轮直接复用热进程免冷启动；切换 `--model`／`--effort` 或新增附件目录时优雅关闭并以 `--conversation <id>` 续接；`done`、空闲超时与 `shutdown` 均完整回收进程。
+  - 新增 `subagent_info` 解析，在工单时间线透出 `agy` 内部拉起的子 Agent 步骤。
+  - 对齐 Google 2026-12-01 更新的 [Antigravity 服务条款](https://antigravity.google/terms)（明确允许其他 harness 以未修改无头模式或子 Agent 方式调用，且违规不影响更广泛的 Google 账号），移除 `setup`、`roster`、`say`、`map`、`review`、`SKILL.md` 及文档中已过时的封号风险警告，并保留禁止裸模型代理与账号拼车的合规边界说明。
+- **安全修复 — 连接串嵌入密码脱敏**：
+  - 修复 `lib/pi-secrets.mjs` 中 `DATABASE_URL`、`REDIS_URL` 等连接串密码（`postgres://user:pass@host`、`mongodb+srv://...`、`amqp://...`）漏脱敏的问题：同时提取环境变量中的原始与 URL 解码密码，并在 JSON 流与 stderr 落库前对任意内联 `scheme://user:pass@host` 自动打码。
+  - 文档明确控制面（`0o077` Unix 域套接字／Windows 命名管道）与回环凭据代理（保留 `127.0.0.1` HTTP 以兼容未修改 SDK、`curl` 与 `*_BASE_URL`）的安全边界。
+- **文档与官网**：
+  - 官网 `broco.yanauto.me` 新增免安装逐步交互回放，并在中英文 README 补齐「相比直接启 headless CLI 的 4 项硬差异」与 `--from` 5 小时额度交接上下文边界说明。
+
 ## 1.2.1
 
 ### English

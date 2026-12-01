@@ -33,10 +33,11 @@
         <img class="mascot-px" src="assets/broco-foreman-256.png" width="28" height="28" alt="">
         <span>broco</span>
       </a>
-      <a class="ver-pill" href="changelog/" data-route="changelog">v1.2.1</a>
+      <a class="ver-pill" href="changelog/" data-route="changelog">v1.3.0</a>
     </div>
     <nav class="top-nav" aria-label="Main">
       <a href="#watch" data-zh="演示">Demo</a>
+      <a href="#replay" data-zh="交互沙箱">Replay</a>
       <a href="#under-the-hood" data-zh="原理">How it works</a>
       <a href="#install" data-zh="安装">Install</a>
       <a href="docs/" data-route="docs" data-zh="文档">Docs</a>
@@ -136,7 +137,7 @@
           <div class="foreman-frame">
             <img class="mascot-px foreman-img" src="assets/broco-foreman-256.png" width="116" height="116" alt="broco 16-bit pixel broccoli mascot wearing a yellow hard hat">
           </div>
-          <span class="foreman-badge">BROCO · v1.2.1</span>
+          <span class="foreman-badge">BROCO · v1.3.0</span>
         </div>
       </div>
 
@@ -172,7 +173,7 @@
     <div class="wrap compat-inner">
       <div class="compat-hosts">
         <span class="compat-label" data-zh="互通 Harness：">Works across:</span>
-        <span class="compat-list">Claude Code <i aria-hidden="true">·</i> Codex <i aria-hidden="true">·</i> Cursor <i aria-hidden="true">·</i> Pi <i aria-hidden="true">·</i> OpenCode <i aria-hidden="true">·</i> Antigravity <a class="compat-note" href="docs/workers/#agy" data-route="docs/workers#agy" data-zh="（API/企业版）">(API/Enterprise)</a></span>
+        <span class="compat-list">Claude Code <i aria-hidden="true">·</i> Codex <i aria-hidden="true">·</i> Antigravity <i aria-hidden="true">·</i> Cursor <i aria-hidden="true">·</i> Pi <i aria-hidden="true">·</i> OpenCode</span>
       </div>
       <span class="compat-pill" data-zh="一份开放 SKILL.md · 直连本机官方 CLI">One open SKILL.md · local official CLIs</span>
     </div>
@@ -208,14 +209,139 @@
 
       <div class="stage-foot">
         <p id="film-caption" data-zh="协作者写完代码自评满分 → broco 查实时额度 → 换另一家模型盲审 diff → 当场抓出时钟偏差漏洞、修完通过。">A coding agent grades its own PR A+ → broco checks live quotas → another vendor reviews the diff cold → bug caught, fixed, PASS.</p>
-        <a class="stage-doc-link" href="#install"><span data-zh="一行命令安装">Install in one line</span> <span aria-hidden="true">→</span></a>
+        <a class="stage-doc-link" href="#replay"><span data-zh="静音？进交互终端逐步回放">Muted? Step through live replay</span> <span aria-hidden="true">↓</span></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap section" id="replay">
+    <div class="section-head replay-head">
+      <div>
+        <p class="section-kicker"><span class="tnum">02</span> / <span data-zh="免安装交互回放">INTERACTIVE WALKTHROUGH</span></p>
+        <h2 data-zh="逐步查看真实命令、Git Diff 与 JSON 回执">Step through real commands, diffs, and JSON receipts.</h2>
+      </div>
+      <p class="replay-sub" data-zh="每条命令、参数与回执字段均对应 broco v1.3.0 源码，无需安装即可点击单步或自动回放。">Every CLI flag, diff, and JSON payload matches broco v1.3.0 source. Click any step or press Auto-play.</p>
+    </div>
+
+    <div class="replay-bench" id="replay-bench">
+      <div class="replay-top">
+        <div class="replay-tabs" id="replay-tabs" role="tablist" focusgroup="tablist nomemory" aria-label="Walkthrough scenarios" data-zh-aria="交互演示场景">
+          <button class="replay-tab" type="button" role="tab" id="replay-tab-review" aria-selected="true" tabindex="0" focusgroupstart data-replay-scene="review">
+            <span class="replay-tab-idx tnum">01</span>
+            <span data-zh="跨厂商盲审抓真 Bug">Cross-vendor blind review</span>
+          </button>
+          <button class="replay-tab" type="button" role="tab" id="replay-tab-quota" aria-selected="false" tabindex="-1" data-replay-scene="quota">
+            <span class="replay-tab-idx tnum">02</span>
+            <span data-zh="5h 额度交接与凭据代理">5h quota handoff &amp; proxy</span>
+          </button>
+          <button class="replay-tab" type="button" role="tab" id="replay-tab-map" aria-selected="false" tabindex="-1" data-replay-scene="map">
+            <span class="replay-tab-idx tnum">03</span>
+            <span data-zh="并行分片与故障重试">Parallel map &amp; shard retry</span>
+          </button>
+        </div>
+
+        <div class="replay-controls" role="group" aria-label="Replay playback controls" data-zh-aria="回放控制">
+          <button class="keycap replay-ctrl-btn" type="button" id="replay-prev" aria-disabled="true" aria-label="Previous step" data-zh-aria="上一步">
+            <span aria-hidden="true">←</span>
+            <span data-zh="上一步">Prev</span>
+          </button>
+          <button class="keycap keycap-brand replay-ctrl-btn" type="button" id="replay-next" aria-disabled="false" aria-label="Next step" data-zh-aria="下一步">
+            <span data-zh="下一步">Next</span>
+            <span aria-hidden="true">→</span>
+          </button>
+          <button class="keycap replay-ctrl-btn" type="button" id="replay-autoplay">Auto-play</button>
+          <button class="keycap replay-ctrl-btn" type="button" id="replay-reset" data-zh="重置">Reset</button>
+        </div>
+      </div>
+
+      <div class="replay-rail-wrap">
+        <ol class="replay-rail" id="replay-rail" aria-label="Scenario steps" data-zh-aria="场景步骤">
+          <li><button class="replay-step-btn" type="button" aria-current="step"><span class="rs-idx tnum">1</span><span class="rs-label">Dispatch worktree</span></button></li>
+          <li><button class="replay-step-btn" type="button"><span class="rs-idx tnum">2</span><span class="rs-label">Writer self-grades A+</span></button></li>
+          <li><button class="replay-step-btn" type="button"><span class="rs-idx tnum">3</span><span class="rs-label">Cold review catches bug</span></button></li>
+          <li><button class="replay-step-btn" type="button"><span class="rs-idx tnum">4</span><span class="rs-label">Fix &amp; verify PASS</span></button></li>
+          <li><button class="replay-step-btn" type="button"><span class="rs-idx tnum">5</span><span class="rs-label">Record &amp; clean branch</span></button></li>
+        </ol>
+      </div>
+
+      <div class="replay-panel" id="replay-panel" role="tabpanel" aria-labelledby="replay-tab-review">
+        <div class="replay-banner">
+          <span class="replay-step-pill tnum" id="replay-step-counter">STEP 1 / 5</span>
+          <p class="replay-summary" id="replay-summary">Host Claude Code dispatches a patch to pi:zai inside an isolated git worktree, streaming the prompt over stdin so task text stays out of ps.</p>
+          <span class="replay-tag is-neutral" id="replay-tag">WORKTREE ISOLATED</span>
+        </div>
+
+        <div class="replay-stage on-dark" id="replay-stage">
+          <div class="replay-pane replay-term">
+            <div class="replay-pane-bar">
+              <div class="replay-pane-left">
+                <span class="console-dot" aria-hidden="true"></span>
+                <span class="replay-actor" id="replay-actor">HOST: claude -> WORKER: pi:zai</span>
+              </div>
+              <div class="replay-pane-right">
+                <span class="replay-meta tnum" id="replay-term-meta">stdin · --worktree</span>
+                <button class="keycap keycap-dark replay-copy-btn" type="button" id="replay-copy-cmd" data-zh="复制命令">Copy cmd</button>
+              </div>
+            </div>
+            <div class="replay-cmd-wrap">
+              <pre class="replay-cmd tnum" id="replay-cmd">$ broco say auth-fix - --worker pi:zai --model zai/glm-5.3 --worktree --bg --json &lt;&lt;'EOF'
+Fix verifyToken() expiry handling in src/auth/verify.ts and add unit tests.
+EOF</pre>
+            </div>
+            <div class="replay-out-wrap">
+              <div class="replay-out-label tnum" id="replay-out-label">STDOUT · JSON RECEIPT</div>
+              <pre class="replay-out tnum" id="replay-out">{
+  "name": "auth-fix",
+  "number": 1,
+  "turn": 1,
+  "task": 1,
+  "kind": "prompt",
+  "worker": "pi:zai",
+  "model": "zai/glm-5.3",
+  "effort": "medium",
+  "capability": "full",
+  "queue": null,
+  "cwd": "~/.broco/projects/p-8f3a/worktrees/a1c8e204",
+  "reminders": ["Rule reminder: Run tests before finishing"]
+}</pre>
+            </div>
+          </div>
+
+          <div class="replay-pane replay-inspect">
+            <div class="replay-pane-bar">
+              <span class="replay-actor tnum" id="replay-inspect-title">WORKTREE · broco/auth-fix-a1c8e204</span>
+              <span class="replay-inspect-pill is-neutral tnum" id="replay-inspect-pill">BRANCH CREATED</span>
+            </div>
+            <div class="replay-inspect-body" id="replay-inspect-body">
+              <div class="diff-block tnum">
+                <div class="diff-file-head">src/auth/verify.ts · base HEAD 4e91c0b</div>
+                <div class="diff-row"><span class="diff-ln">18</span><span class="diff-ln">18</span><span class="diff-code">export function verifyToken(raw: string, nowMs = Date.now()) {</span></div>
+                <div class="diff-row"><span class="diff-ln">19</span><span class="diff-ln">19</span><span class="diff-code">  const payload = decodeJwt(raw)</span></div>
+                <div class="diff-row"><span class="diff-ln">20</span><span class="diff-ln">20</span><span class="diff-code">  if (payload.exp &amp;&amp; payload.exp &lt; nowMs) {</span></div>
+                <div class="diff-row"><span class="diff-ln">21</span><span class="diff-ln">21</span><span class="diff-code">    throw new AuthError('TOKEN_EXPIRED')</span></div>
+                <div class="diff-row"><span class="diff-ln">22</span><span class="diff-ln">22</span><span class="diff-code">  }</span></div>
+                <div class="diff-row"><span class="diff-ln">23</span><span class="diff-ln">23</span><span class="diff-code">  return payload</span></div>
+                <div class="diff-row"><span class="diff-ln">24</span><span class="diff-ln">24</span><span class="diff-code">}</span></div>
+              </div>
+              <div class="inspect-note">
+                <strong>Isolated checkout from HEAD</strong>
+                <p>broco creates branch broco/auth-fix-a1c8e204 under ~/.broco/ so your main checkout stays clean while pi:zai edits.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-foot replay-foot">
+        <p id="replay-foot-note" data-zh="提示：点击上方任意步骤可直接跳转，或切换标签查看额度交接与并行分片回放。">Tip: click any numbered step above to jump directly, or switch tabs to inspect quota handoff and parallel shard recovery.</p>
+        <a class="stage-doc-link" id="replay-doc-link" href="docs/review-worktree/"><span>Worktrees &amp; review docs</span> <span aria-hidden="true">→</span></a>
       </div>
     </div>
   </section>
 
   <section class="wrap section" id="under-the-hood">
     <div class="section-head">
-      <p class="section-kicker"><span class="tnum">02</span> / <span data-zh="协作原理">HOW IT WORKS</span></p>
+      <p class="section-kicker"><span class="tnum">03</span> / <span data-zh="协作原理">HOW IT WORKS</span></p>
       <h2 data-zh="本机直连、分支隔离、交接可查">Local processes, isolated branches, clear handoffs.</h2>
     </div>
 
@@ -409,12 +535,31 @@
         </div>
       </div>
     </div>
+
+    <dl class="eng-strip" aria-label="Verified engineering specifications" data-zh-aria="核心工程实据">
+      <div class="eng-cell">
+        <dt class="tnum" data-zh="零运行时依赖 · Node 22.13+">0 runtime npm deps · Node 22.13+</dt>
+        <dd data-zh="核心 CLI 与后台全靠 Node 标准库（node:sqlite WAL 模式、node:http、node:child_process），无第三方运行时包，168 项测试覆盖 27 个测试文件。">Core CLI and runner use only Node built-ins (node:sqlite in WAL mode, node:http, node:child_process), verified by 168 tests across 27 files on Ubuntu and Windows CI.</dd>
+      </div>
+      <div class="eng-cell">
+        <dt class="tnum" data-zh="0ms 事件驱动 /wait 唤醒">0ms event-driven /wait wakeup</dt>
+        <dd data-zh="告别 SQLite 轮询：经微任务合并推送立即唤醒，配合常数次批量 SQL 查询，150 分片 map 与看板查询耗时约 260ms。">Microtask-coalesced wakeups replace polling over 0700 UID-checked Unix sockets and Windows Named Pipes. Constant-count batched SQL keeps 150-shard map queries around 260ms.</dd>
+      </div>
+      <div class="eng-cell">
+        <dt class="tnum" data-zh="原生 Windows 11 + POSIX">Native Windows 11 + POSIX</dt>
+        <dd data-zh="采用 Windows 命名管道（\\.\pipe\broco-*）、PATHEXT/ComSpec 直连解析 .exe 与 npm .cmd、固定 broco.cmd 启动器与免管理员 NTFS 目录联接。">Runs natively in PowerShell, Windows Terminal, and cmd via Named Pipes (\\.\pipe\broco-*), direct .exe/.cmd shim resolution, pinned broco.cmd, and admin-free NTFS junctions.</dd>
+      </div>
+      <div class="eng-cell">
+        <dt class="tnum" data-zh="内存凭据代理 + 防递归护栏">RAM-only proxy + recursion guard</dt>
+        <dd data-zh="proxy-open 仅绑 127.0.0.1 且拒绝对 / 放行和 3xx 重定向，密钥不落盘；所有工人进程自带 BROCO_IN_WORKER=1 防嵌套死循环，改动支持 broco undo 撤回。">proxy-open binds strictly to 127.0.0.1, rejects / and 3xx redirects, and zeroes secrets in RAM on close. Workers inherit BROCO_IN_WORKER=1, and settings log one-command broco undo.</dd>
+      </div>
+    </dl>
   </section>
 
   <section class="setup-band" id="install">
     <div class="wrap setup-grid">
       <div class="setup-copy">
-        <p class="section-kicker"><span class="tnum">03</span> / <span data-zh="快速上手">GET STARTED</span></p>
+        <p class="section-kicker"><span class="tnum">04</span> / <span data-zh="快速上手">GET STARTED</span></p>
         <h2 data-zh="一行安装，连起本机所有 harness">One line to connect your harnesses.</h2>
         <p class="setup-desc" data-zh="支持 macOS、Linux 与 Windows 11（原生支持 PowerShell、Windows Terminal、cmd，兼容 WSL2），需要 Git 与至少两个本机已登录的编程 CLI。安装脚本按需自带 Node 运行时（已有 Node.js 22.13+ 也可直接用 npm）。broco setup 会探测已安装的 harness，让你确认允许协作的名单、查看实时额度，并把 broco Skill 装进本机各宿主目录。">Supports macOS, Linux, and Windows 11 (PowerShell, Windows Terminal, cmd, or WSL2) with Git and two or more signed-in coding CLIs. The installer brings its own Node runtime when needed (or install via npm on Node.js 22.13+). broco setup detects installed harnesses, lets you confirm which ones can collaborate, prints live quotas, and installs the broco skill into your local hosts.</p>
         <div class="trigger-card">
@@ -489,7 +634,7 @@
 
   <section class="wrap section" id="in-practice">
     <div class="section-head">
-      <p class="section-kicker"><span class="tnum">04</span> / <span data-zh="常见协作时刻">IN PRACTICE</span></p>
+      <p class="section-kicker"><span class="tnum">05</span> / <span data-zh="常见协作时刻">IN PRACTICE</span></p>
       <h2 data-zh="什么时候让它们一起干活">When two harnesses beat one</h2>
     </div>
 
@@ -518,7 +663,7 @@
   <div class="foot-left">
     <img class="mascot-px" src="assets/broco-foreman-256.png" width="22" height="22" alt="">
     <span class="foot-brand">broco</span>
-    <span class="foot-meta tnum">v1.2.1 · Apache-2.0</span>
+    <span class="foot-meta tnum">v1.3.0 · Apache-2.0</span>
   </div>
   <div class="foot-links">
     <a href="docs/" data-route="docs" data-zh="文档">Docs</a>

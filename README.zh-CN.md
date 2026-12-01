@@ -10,7 +10,13 @@
   原 <code>opus-manager</code> (v0.4) · Apache-2.0 · <a href="README.md">English</a> · <a href="https://broco.yanauto.me/?lang=zh">官网</a> · <a href="https://broco.yanauto.me/zh/docs/">文档</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
-**不同 harness 里的 AI，一起干活。** 留在你此刻正在用的 harness 里，直接叫本机其他 AI 一起干活（Claude Code、Codex、Cursor、Pi、OpenCode，以及仅限 API/企业版的 [Antigravity](https://broco.yanauto.me/zh/docs/workers/#agy)）。各自拉独立 worktree 并行改代码、换另一家模型盲审 diff，主力快撞额度时顺手交接，全程复用本机已登录的官方 CLI。
+**不同 harness 里的 AI，一起干活。** 留在你此刻正在用的 harness 里，直接叫本机其他 AI 一起干活（Claude Code、Codex、Antigravity `agy`、Cursor、Pi、OpenCode）。各自拉独立 worktree 并行改代码、换另一家模型盲审 diff，主力快撞额度时顺手交接，全程复用本机已登录的官方 CLI。
+
+**为什么不直接让主 Agent 启一个带对抗 prompt 的 headless CLI？**
+- **托管 worktree + 基线 diff**：从已提交 `HEAD` 拉出隔离工作区，相对任务基线同时追踪已跟踪与未跟踪改动，审阅端严格只读。
+- **默认纯盲审跨厂 + 防递归死循环**：自动选另一家厂商，**默认剥离写手最终总结防锚定**（`--with-summary` 按需开启），刻意只跑单轮只读冷审（不做自动多轮改写避免方案越审越胖），并强制注入 `BROCO_IN_WORKER=1` 阻止工人递归套娃。
+- **常驻会话 + 实时额度接力**：原生 `codex` app-server JSON-RPC 运行中插话、常驻热启动 `agy` `stream-json` 会话、实时 5h／周额度探测，撞限额时用 `--from` 顺手换 harness 接力。
+- **SQLite 审计 + 连接串脱敏 + 原生 Win11**：0ms 事件驱动等待、按模型统计实战通过率、落库前自动脱敏环境变量与 `DATABASE_URL` 连接串密码，以及免 WSL 原生 Windows 11 支持。
 
 <p align="center">
   <a href="https://broco.yanauto.me/?lang=zh#watch">
@@ -98,13 +104,13 @@ Windows（PowerShell）：
 | --- | --- | --- |
 | `claude` | 原生 `claude -p --output-format stream-json` + `--resume`，stdin 传题（经 `--add-dir` 与 `Read` 支持 `text`、`image`、`pdf`，拒绝音视频） | 排到下一轮 |
 | `codex` | 原生 Codex app-server + 实时 5h／周额度（`text`、`image`、上报 `audio`） | 当前轮支持时注入，否则排队 |
-| `agy` | 原生 Antigravity CLI（stdin 传题 + `/usage` 多组额度，支持 `text/image/audio/video/pdf`）。**注意：** Google 消费者订阅（Free、AI Plus、Pro、Ultra）不允许第三方 Agent 驱动 `agy`，已有封号先例；仅建议配合 Gemini API Key 或 Gemini Enterprise / Google Cloud 项目自担风险使用（[详情](https://broco.yanauto.me/zh/docs/workers/#agy)） | 排到下一轮 |
+| `agy` | 常驻热启动 Antigravity CLI（`--input-format stream-json --output-format stream-json`）+ `/usage` 多组额度 + 子 Agent 步骤透出（支持 `text/image/audio/video/pdf`）。按 Google 最新 [Antigravity 服务条款](https://antigravity.google/terms)（2026-12-01），以未修改的无头模式或作为子 Agent 被其他 harness 调用明确允许（[详情](https://broco.yanauto.me/zh/docs/workers/#agy)） | 排到下一轮 |
 | `cursor-agent` | 原生 Cursor CLI，结构化事件、按会话 ID 续聊 | 排到下一轮 |
 | `pi:<厂商>` | pi RPC，按厂商单独放行（`text`、`image`） | pi 确认当轮投递时注入，否则排队 |
 | `custom:<名称>` | 两轮试跑通过的新会话／续聊命令模板 | 排队；无原生步骤和缓存读数 |
 
 - **直连本机官方 CLI，复用现有登录态。** `broco` 以隔离本地子进程直接运行你已登录的官方 CLI，运行状态统一保存在 `~/.broco/`，不改动其他 CLI 的配置文件。
-- **安全传题与落库脱敏。** 提示词经 `stdin` 传递，不会暴露在系统进程命令行参数里；写入 SQLite 前对凭据模式自动脱敏。
+- **安全传题与落库脱敏。** 提示词经 `stdin` 传递，不会暴露在系统进程命令行参数里；写入 SQLite 或输出 stderr 前，自动脱敏密钥环境变量及嵌入 URL 的连接串密码（如 `DATABASE_URL`、`postgres://user:pass@host`、`redis://:pass@host`）。
 - **防递归保护（`BROCO_IN_WORKER=1`）。** runner 启动每个子进程时注入 `BROCO_IN_WORKER=1`，确保协作者专注完成当前任务，默认拒绝嵌套派单（除非显式传入 `--allow-nested`）。
 
 ## 什么时候让它们一起干活
@@ -144,10 +150,15 @@ broco done auth-fix --result pass --why "Token 过期与刷新测试通过。"
 broco clean auth-fix --delete-branch
 ```
 
-- **`say`** 支持行内文本、`--file <路径>` 或 `stdin`（`-`／管道／heredoc；Windows PowerShell 或 `cmd` 下请改用 `--file <路径>` 或 `@' ... '@` 管道替代 `<<'EOF'`），含多行代码块、反引号和 `$` 变量时无需转义。同名续聊、异名并行；可用 `--cwd 目录` 跨目录施工，`--attach 文件` 传确认支持的附件，`--new-task` 开启新任务；当上下文触及 60% 阈值出现 `contextWarning` 时，空闲后用 `--from 旧名字` 无损交接。
+- **`say`** 支持行内文本、`--file <路径>` 或 `stdin`（`-`／管道／heredoc；Windows PowerShell 或 `cmd` 下请改用 `--file <路径>` 或 `@' ... '@` 管道替代 `<<'EOF'`），含多行代码块、反引号和 `$` 变量时无需转义。同名续聊、异名并行；可用 `--cwd 目录` 跨目录施工，`--attach 文件` 传确认支持的附件，`--new-task` 开启新任务；当主力撞 5h 限额或上下文触及 60% 阈值出现 `contextWarning` 时，空闲后用 `--from 旧名字` 换 harness 接力。**交接上下文边界：** `--from` 刻意丢弃完整对话与工具调用历史，只把原单标题、工作目录／worktree 路径、上一轮最终回复和你的新指令交给新模型，并明确要求新模型先核验磁盘上的真实文件再采信摘要。
 - **`wait`** 为事件驱动即刻唤醒（0ms，无 SQLite 轮询），直接返回 `reply`、`task`、`cwd`、`worktree`、`branch` 和 `changedFiles`。
 - **`diff`** 相对基线提交查看跟踪与未跟踪的全部改动。
-- **`review`** 默认跨模型盲审：省略 `--by` 时，自动从允许名单中挑选与原单不同厂商且额度宽裕的工人——例如用 `claude` 盲审 `codex` 的补丁，或用 `claude` 盲审 `pi:zai` 的改动（也可显式指定 `--by claude`、`--by codex` 等）。
+- **`review`** 默认**严格跨模型纯盲审**（默认 `--blind`，需要看写手总结时显式传 `--with-summary`）：省略 `--by` 时自动选择与原单不同厂商且额度宽裕的工人（`claude`、`codex`、`agy`、`pi:*` 等），**刻意剥离写手最终回复**，防止审阅端被「写手自信写错的总结」锚定，迫使其直接对照原始需求与真实 diff 找 Bug 和范围蔓延。同时刻意只跑**单轮只读冷审**（不自动多轮改写死循环，避免把 490 行方案越审越胖成 1000+ 行），是否返工由你拍板。
+- **无格式绑定的非目标与验收标准**：`broco` 不强迫固定文档格式，只需把一份简短的 non-goals / 验收标准经 stdin 喂给任务，它就会自动成为后续冷审的标尺：
+  ```sh
+  cat criteria.md | broco say auth-fix - --worker agy --worktree --bg --json
+  broco review auth-fix --bg --json   # 只看 criteria.md + 真实 diff，不看写手总结
+  ```
 - **`done` 与 `clean`** 登记单次结果（`pass`／`rework`／`fail`／`blocked`），合并后安全清理残留 worktree 与分支（可先 `--dry-run` 预览）。
 
 ### `map` 批量分片并发
@@ -211,7 +222,7 @@ broco proxy-list --json
 broco proxy-close PROXY_ID --json
 ```
 
-密钥只驻留后台进程内存，严格绑定 `127.0.0.1`，拒绝根路径 `/` 与 3xx 重定向，强制校验路径段前缀、请求次数上限和有效期。
+密钥只驻留后台进程内存，严格绑定 `127.0.0.1`，拒绝根路径 `/` 与 3xx 重定向，强制校验路径段前缀、请求次数上限和有效期。**安全边界说明：** `broco` 自身的控制守护进程使用 `0o077` Unix 域套接字（macOS/Linux）或 Windows 命名管道，而临时凭据代理刻意保留回环 HTTP，是为了直接兼容未修改的 SDK、`curl` 与 `*_BASE_URL` 环境变量（适用于单人开发机，不面向多租户非信任主机）。
 
 ### 实战战绩统计（`stats`）
 

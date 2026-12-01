@@ -700,17 +700,29 @@ test('security hardening, agy singleflight + resetEpoch fix, and problems.mjs re
   const env = {
     DEEPSEEK_API_KEY: 'aaaa-aaaa-aaaa',
     PGPASSWORD: 'bbbb-bbbb-bbbb',
-    SSH_PRIVATE_KEY: 'cccc-cccc-cccc'
+    SSH_PRIVATE_KEY: 'cccc-cccc-cccc',
+    DATABASE_URL: 'postgres://appuser:dbP%40ss9988@db.internal:5432/prod?sslmode=require',
+    REDIS_URL: 'redis://:redisSecret77@127.0.0.1:6379/0'
   }
   const secrets = secretsFrom([{ headers: { 'api-key': 'dddd-dddd-dddd' } }], env)
   const parsed = parseRedactedJson(JSON.stringify({
     headers: { 'api-key': 'dddd-dddd-dddd', cookie: 'sid=11111' },
-    output: 'leaked aaaa-aaaa-aaaa and bbbb-bbbb-bbbb and cccc-cccc-cccc'
+    output: 'leaked aaaa-aaaa-aaaa and bbbb-bbbb-bbbb and cccc-cccc-cccc plus dbP@ss9988 and postgres://appuser:dbP%40ss9988@db.internal:5432/prod',
+    diskEnv: 'mongodb+srv://ops:untrackedPass42@cluster0.example.net/app redis://:bareRedis99@localhost:6379/1 https://example.com/v1?a=1:2@3 git@github.com:yanauto/broco.git'
   }), secrets)
   assert.equal(parsed.headers['api-key'], '[redacted]')
   assert.equal(parsed.headers.cookie, '[redacted]')
-  assert.equal(parsed.output, 'leaked [redacted] and [redacted] and [redacted]')
+  assert.equal(parsed.output, 'leaked [redacted] and [redacted] and [redacted] plus [redacted] and postgres://appuser:[redacted]@db.internal:5432/prod')
+  assert.equal(parsed.diskEnv, 'mongodb+srv://ops:[redacted]@cluster0.example.net/app redis://:[redacted]@localhost:6379/1 https://example.com/v1?a=1:2@3 git@github.com:yanauto/broco.git')
+  const parsedNoEnv = parseRedactedJson(JSON.stringify({
+    url: 'postgres://reader:inlineSecret123@10.0.0.2:5432/main'
+  }), [])
+  assert.equal(parsedNoEnv.url, 'postgres://reader:[redacted]@10.0.0.2:5432/main')
   assert.equal(redactStderr('Error: password=bbbb-bbbb-bbbb user@example.com', env), 'Error: [redacted] [account]')
+  assert.equal(
+    redactStderr('pg connect failed: postgres://appuser:dbP%40ss9988@db.internal:5432/prod and amqp://guest:rabbitPass9@broker:5672/', env),
+    'pg connect failed: postgres://appuser:[redacted]@db.internal:5432/prod and amqp://guest:[redacted]@broker:5672/'
+  )
 
   assert.deepEqual(agyModel('gemini-pro-orchestrator', 'high', ['gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon']), {
     model: 'gemini-pro-orchestrator',

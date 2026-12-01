@@ -22,9 +22,9 @@ The new branch (`broco/<name>-...`) and worktree start from committed `HEAD`. Re
 broco review auth-fix --bg --json
 ```
 
-When `--by` is omitted, `broco review` automatically chooses an allowed worker from a **different vendor** with available quota headroom — for example reviewing a `codex` patch with `claude`, or a `claude` patch with `codex`. You can also pass `--by claude`, `--by codex`, `--by cursor-agent`, or `--by pi:<provider>` explicitly (for `agy`, see the [API key / Enterprise warning](../workers/#agy)).
+When `--by` is omitted, `broco review` automatically chooses an allowed worker from a **different vendor** with available quota headroom — for example reviewing a `codex` patch with `claude` or `agy`, or an `agy` patch with `claude`. You can also pass `--by claude`, `--by codex`, `--by agy`, `--by cursor-agent`, or `--by pi:<provider>` explicitly.
 
-The reviewer runs in a separate session with the writer’s prompt, final reply, and changed-file summary, inspecting the writer’s checkout directly. Keep that checkout stable until the review completes.
+By default, `broco review` runs in **strict blind mode** (`--blind`, default): the reviewer receives the original task instructions (including any non-goals / acceptance criteria piped into `say`), base commit, and changed-file summary, and inspects the writer’s checkout directly — **without** seeing the writer’s final reply, so a confident but inaccurate summary cannot anchor the reviewer. Pass `--with-summary` only when you explicitly want the writer’s final reply included (e.g. for A/B comparisons). Keep the writer’s checkout stable until the single read-only review pass completes; `broco` never auto-loops review-and-rewrite rounds.
 
 The receipt returns the **review ticket’s own name and turn**. Wait for it with `broco wait <review-name> --json`, send any requested fixes back to `auth-fix`, and record `broco done` for writer and reviewer separately.
 

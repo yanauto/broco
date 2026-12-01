@@ -28,6 +28,6 @@ broco undo
 
 Run `broco ui` and open **Settings** in the header to inspect detected executables, versions, effective defaults, and audit history:
 
-- **Detection** is strictly read-only: Claude Code checks CLI availability and login state; Codex reads app-server `model/list`, `config/read`, `account/read`, and rate limits; `pi` runs non-generating RPC queries and `auth check --no-refresh`; `agy` (see the [agy warning](../workers/#agy) — API key / Enterprise only) reads `models`, `/model`, `/effort`, and `/usage`; Cursor reads `models` and `status`. Credential file values are never read and session histories are never inspected.
-- **Explicit login**: Authentication stays inside each CLI’s own login flow (`claude`, `codex login`, `cursor-agent login`, `pi` `/login`, or `agy` with a Gemini API key / Enterprise project). `broco` never collects or stores provider API keys.
+- **Detection** is strictly read-only: Claude Code checks CLI availability and login state; Codex reads app-server `model/list`, `config/read`, `account/read`, and rate limits; `pi` runs non-generating RPC queries and `auth check --no-refresh`; `agy` reads `models`, `/model`, `/effort`, and `/usage`; Cursor reads `models` and `status`. Credential file values are never read and session histories are never inspected.
+- **Explicit login**: Authentication stays inside each CLI’s own login flow (`claude`, `codex login`, `agy`, `cursor-agent login`, `pi` `/login`). `broco` never collects or stores provider API keys, and scrubs secret env values plus URL-embedded credentials (`DATABASE_URL`, `scheme://user:pass@host`) before worker streams or stderr reach SQLite.
 - **Custom templates**: Add other non-interactive CLIs as `custom:name` via [Custom CLI templates](custom-cli.md).

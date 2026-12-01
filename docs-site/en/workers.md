@@ -1,6 +1,6 @@
 # Workers and login
 
-`broco` connects all your signed-in local harnesses symmetrically: any host agent can delegate to `claude`, `codex`, `cursor-agent`, `pi:<provider>`, `custom:<name>`, or [`agy`](#agy) (note: consumer Google plans prohibit third-party agents driving `agy`). Every built-in worker runs as an isolated local subprocess of the official CLI using your existing login. Read [the roster](roster.md) before dispatching.
+`broco` connects all your signed-in local harnesses symmetrically: any host agent can delegate to `claude`, `codex`, `agy`, `cursor-agent`, `pi:<provider>`, or `custom:<name>`. Every built-in worker runs as an isolated local subprocess of the official CLI using your existing login. Read [the roster](roster.md) before dispatching.
 
 ## Native Claude (`claude`)
 
@@ -32,10 +32,10 @@ Use `cursor-agent` for native structured events and session ID resume. Follow-up
 
 ## agy
 
-> [!WARNING]
-> Google's consumer plans (Free, Google AI Plus, Pro, and Ultra) do not allow third-party agents (such as Claude Code or Codex) to drive the Antigravity CLI (`agy`), and accounts have been suspended for doing so. `broco` prints a non-blocking warning in `broco setup`, `broco roster`, and on the first `agy` dispatch in a session without disabling `agy` — use `agy` only with a Gemini API key or a Gemini Enterprise / Google Cloud project, at your own risk.
+> [!NOTE]
+> Google updated the [Antigravity Additional Terms of Service](https://antigravity.google/terms) on 2026-12-01 to explicitly permit running the unmodified Antigravity harness in headless mode or calling it as a tool/subagent from another harness, and clarified that ToS violations only affect Antigravity access (with an appeal path) rather than your broader Google account. `broco` stays strictly inside those bounds — spawning the unmodified local `agy` CLI without extracting OAuth tokens or exposing it as a raw model proxy. Do not use it to pool or resell individual accounts across multiple users.
 
-When used with a Gemini API key or Gemini Enterprise / Google Cloud project, `agy` passes prompts via `stdin`, reads multi-group quotas via `/usage` (including secondary model-group alerts), and supports all five input modalities (`text`, `image`, `audio`, `video`, `pdf`). Follow-ups during an active turn queue for the next turn. Check models with `agy models`.
+`agy` runs as a **persistent warm headless process** (`agy --input-format stream-json --output-format stream-json`) so consecutive turns on the same session skip CLI cold-start overhead; switching `--model`/`--effort` or closing with `broco done` ends the process gracefully via stdin EOF and resumes with `--conversation <id>` when needed. It reads multi-group quotas via `/usage` (including secondary model-group alerts), surfaces nested `subagent_info` steps on the timeline, and supports all five input modalities (`text`, `image`, `audio`, `video`, `pdf`). Follow-ups during an active turn queue for the next turn. Check models with `agy models`.
 
 ## pi (`pi:<provider>`)
 

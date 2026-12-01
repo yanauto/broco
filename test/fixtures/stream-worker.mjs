@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const args = process.argv.slice(2), cli = basename(process.argv[1])
@@ -53,14 +54,59 @@ if (args.includes('/usage')) {
   process.exit()
 }
 let stdinText = ''
+const agyInputFormat = cli === 'agy' ? value('--input-format') : null
 if (cli === 'agy') {
   if (args.includes('-p') || args.includes('--print') || args.some(s => s.startsWith('--print='))) {
     console.error('agy turn must pass prompt via stdin, not --print')
     process.exit(2)
   }
-  if (value('--input-format') !== 'text' || value('--output-format') !== 'stream-json') {
-    console.error('agy expected --input-format text --output-format stream-json')
+  if (!['text', 'stream-json'].includes(agyInputFormat) || value('--output-format') !== 'stream-json') {
+    console.error('agy expected --input-format text|stream-json --output-format stream-json')
     process.exit(2)
+  }
+  if (agyInputFormat === 'stream-json') {
+    const id = value('--conversation') || randomUUID()
+    mkdirSync('fixture-sessions', { recursive: true })
+    const file = join('fixture-sessions', id)
+    appendFileSync('worker-args', JSON.stringify(args) + '\n')
+    let inited = false
+    let turns = 0
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      if (!line.trim()) continue
+      const msg = JSON.parse(line)
+      if (msg.event !== 'user') {
+        emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: 'unsupported event: ' + msg.event } })
+        process.exit(2)
+      }
+      const rawContent = msg.message?.content
+      const prompt = typeof rawContent === 'string'
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent.filter(b => b?.type === 'text').map(b => b.text).join('')
+          : ''
+      if (!inited) {
+        inited = true
+        emit({ event: 'init', conversation_id: id })
+      }
+      turns += 1
+      let reply = prompt
+      if (prompt === 'working directory') reply = JSON.stringify({ cwd: process.cwd(), instructions: readFileSync('AGENTS.md', 'utf8'), args })
+      const code = /Remember the exact code ([a-f0-9-]+)/.exec(prompt)?.[1]
+      if (code) { writeFileSync(file, code); reply = 'ACK' }
+      if (prompt.startsWith('remember ')) { writeFileSync(file, prompt.slice(9)); reply = 'ACK' }
+      if (prompt === 'recall' || prompt.includes('from my previous message')) reply = readFileSync(file, 'utf8')
+      if (prompt === 'hold') while (!existsSync('release-stream')) await sleep(30)
+      if (prompt === 'write fixture') writeFileSync('stream-proof.txt', 'proof')
+      if (prompt === 'spend quota') writeFileSync('agy-quota-spent', '')
+      if (prompt === 'crash') process.exit(2)
+      if (prompt === 'spawn subagent') {
+        emit({ event: 'step_update', step_update: { step_index: 1, step_type: 'subagent', state: 'ACTIVE', subagent_info: { subagents: [{ type_name: 'research', role: 'Code Auditor', conversation_id: 'sub-1' }] } } })
+        emit({ event: 'step_update', step_update: { step_index: 1, step_type: 'subagent', state: 'DONE', duration_seconds: 0.4, subagent_info: { subagents: [{ type_name: 'research', role: 'Code Auditor', conversation_id: 'sub-1' }] } } })
+      }
+      emit({ event: 'step_update', step_update: { step_index: 2, step_type: 'agent_response', state: 'DONE', usage: { input_tokens: 100, cache_read_tokens: 80 } } })
+      emit({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: reply, num_turns: turns, usage: { input_tokens: 100 * turns, cache_read_tokens: 80 * turns } } })
+    }
+    process.exit(0)
   }
   process.stdin.setEncoding('utf8')
   for await (const chunk of process.stdin) stdinText += chunk

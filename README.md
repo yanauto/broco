@@ -10,7 +10,13 @@
   Formerly <code>opus-manager</code> (v0.4) · Apache-2.0 · <a href="README.zh-CN.md">中文</a> · <a href="https://broco.yanauto.me/">Website</a> · <a href="https://broco.yanauto.me/docs/">Docs</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-**Let your harnesses work together.** Stay in whichever coding agent you already have open, and delegate to the rest on your machine — Claude Code, Codex, Cursor, Pi, OpenCode, and [Antigravity](https://broco.yanauto.me/docs/workers/#agy) (API/Enterprise). Run parallel git worktrees, ask another model family for a cold diff review, and route around 5-hour quota limits using your existing logins.
+**Let your harnesses work together.** Stay in whichever coding agent you already have open, and delegate to the rest on your machine — Claude Code, Codex, Antigravity (`agy`), Cursor, Pi, and OpenCode. Run parallel git worktrees, ask another model family for a blind diff review, and route around 5-hour quota limits using your existing logins.
+
+**Why not just spawn a headless CLI with an adversarial prompt?**
+- **Managed worktree + baseline diff**: isolates edits from committed `HEAD`, diffs both tracked and untracked files against the ticket baseline, and keeps reviewers read-only.
+- **Blind cross-vendor review + recursion guard**: auto-picks a different vendor, withholds the writer's final summary by default to prevent anchoring (`--with-summary` opt-in), runs a single cold pass instead of runaway review-rewrite bloat loops, and injects `BROCO_IN_WORKER=1` so workers cannot recursively spawn workers.
+- **Persistent sessions + live quota handoff**: native `codex` app-server JSON-RPC steering, warm persistent `agy` `stream-json` sessions, live 5h/weekly quota probes, and clean `--from` handoff when a cap hits.
+- **SQLite audit + redaction + native Windows 11**: event-driven `wait`, per-model pass rates, env + URL-credential (`DATABASE_URL`) scrubbing before SQLite storage, and zero-WSL Windows 11 support.
 
 <p align="center">
   <a href="https://broco.yanauto.me/#watch">
@@ -98,13 +104,13 @@ Any host harness can delegate to any allowed worker — including calling `claud
 | --- | --- | --- |
 | `claude` | Native `claude -p --output-format stream-json` + `--resume` via stdin (`text`, `image`, `pdf` via `--add-dir` + `Read`; rejects `audio`/`video`) | Queues for the next turn |
 | `codex` | Native Codex app-server + live 5h/weekly quota (`text`, `image`, reported `audio`) | Injects when the turn accepts steering; otherwise queues |
-| `agy` | Native Antigravity CLI via stdin + `/usage` multi-group quotas (`text`, `image`, `audio`, `video`, `pdf`). **Warning:** Google consumer plans (Free, AI Plus, Pro, Ultra) prohibit third-party agents from driving `agy` and accounts have been suspended; use only with a Gemini API key or Gemini Enterprise / Google Cloud project, at your own risk ([details](https://broco.yanauto.me/docs/workers/#agy)). | Queues for the next turn |
+| `agy` | Persistent warm Antigravity CLI (`--input-format stream-json --output-format stream-json`) + `/usage` multi-group quotas + subagent step visibility (`text`, `image`, `audio`, `video`, `pdf`). Permitted under Google's updated [Antigravity Terms](https://antigravity.google/terms) (2026-12-01) when invoked unmodified as a headless/subagent harness ([details](https://broco.yanauto.me/docs/workers/#agy)). | Queues for the next turn |
 | `cursor-agent` | Native Cursor CLI with structured events and session ID resume | Queues for the next turn |
 | `pi:<provider>` | pi RPC with explicit per-provider permission (`text`, `image`) | Injects when pi confirms delivery; otherwise queues |
 | `custom:<name>` | Trial-tested new-session and resume command templates | Queues; native step events and cache are unavailable |
 
 - **Official local CLIs using your existing logins.** `broco` spawns the official CLIs you already signed into as isolated local subprocesses, keeping state in `~/.broco/` without touching other CLIs' configs.
-- **Safe prompts and secret redaction.** Prompts stream over `stdin` so task text stays out of process arguments, and secret patterns are redacted before worker streams are stored in SQLite.
+- **Safe prompts and secret redaction.** Prompts stream over `stdin` so task text stays out of process arguments; secret env vars and URL-embedded credentials (`postgres://user:pass@host`, `redis://:pass@host`, `DATABASE_URL`) are scrubbed before worker streams or stderr reach SQLite.
 - **Recursion guard (`BROCO_IN_WORKER=1`).** Every worker process inherits `BROCO_IN_WORKER=1`; `broco` refuses nested worker-to-worker dispatch by default unless explicitly overridden with `--allow-nested`.
 
 ## When two harnesses beat one
@@ -144,10 +150,15 @@ broco done auth-fix --result pass --why "Token expiry and refresh tests green."
 broco clean auth-fix --delete-branch
 ```
 
-- **`say`** accepts inline text, `--file <path>`, or `stdin` (`-` or piped input; on Windows PowerShell or `cmd`, pass `--file <path>` or pipe `@' ... '@` instead of `<<'EOF'`) so multi-line markdown and backticks need no shell escaping. Reuse a name to continue its session; pick a new name to run in parallel. Use `--cwd DIR` to run in another directory while keeping permissions and tickets in the current project, `--attach FILE` for confirmed media, `--new-task` after `done`, and `--from OLD_NAME` to hand off cleanly when `contextWarning` fires at 60% of a model's context window.
+- **`say`** accepts inline text, `--file <path>`, or `stdin` (`-` or piped input; on Windows PowerShell or `cmd`, pass `--file <path>` or pipe `@' ... '@` instead of `<<'EOF'`) so multi-line markdown and backticks need no shell escaping. Reuse a name to continue its session; pick a new name to run in parallel. Use `--cwd DIR` to run in another directory while keeping permissions and tickets in the current project, `--attach FILE` for confirmed media, `--new-task` after `done`, and `--from OLD_NAME` to hand off cleanly across harnesses when a 5-hour quota cap or 60% `contextWarning` fires. **Handoff context boundary:** `--from` intentionally drops full conversation and tool-call history — it passes only the earlier ticket's title, working directory / worktree path, last completed reply, and your new request, instructing the incoming model to verify real files on disk before relying on that summary.
 - **`wait`** is event-driven (0ms wakeup, no SQLite polling) and returns `reply`, `task`, `cwd`, `worktree`, `branch`, and `changedFiles`.
 - **`diff`** inspects tracked and untracked changes against the ticket's base commit.
-- **`review`** defaults to cross-vendor blind review: omitting `--by` automatically selects a permitted worker from a different vendor with available quota headroom — for example reviewing a `codex` patch with `claude`, or a `pi:zai` patch with `claude` (or pass `--by claude`, `--by codex`, etc. explicitly).
+- **`review`** defaults to **strict cross-vendor blind review** (`--blind` default; `--with-summary` opt-in): omitting `--by` automatically selects a permitted worker from a different vendor with available quota headroom (`claude`, `codex`, `agy`, `pi:*`, etc.), and **withholds the writer's final reply** so the reviewer judges the actual diff against the original instructions without anchoring on a confident but wrong summary. By design, `review` runs a single read-only pass (no automatic multi-round review-rewrite loops that bloat a 490-line patch into 1,000+ lines) — you decide what to send back.
+- **Format-free non-goals & acceptance criteria:** `broco` does not force a spec format, yet any short brief you pipe in automatically becomes the blind reviewer's rubric:
+  ```sh
+  cat criteria.md | broco say auth-fix - --worker agy --worktree --bg --json
+  broco review auth-fix --bg --json   # sees criteria.md + diff, never the writer's summary
+  ```
 - **`done` & `clean`** record outcomes (`pass`, `rework`, `fail`, `blocked`) and remove retained worktrees and branches safely (`--dry-run` previews first).
 
 ### Sharded batch fan-out with `map`
@@ -211,7 +222,7 @@ broco proxy-list --json
 broco proxy-close PROXY_ID --json
 ```
 
-Secrets live in runner memory only, bind strictly to `127.0.0.1`, reject `--path /` and 3xx redirects, and enforce path-segment prefixes and request/TTL caps.
+Secrets live in runner memory only, bind strictly to `127.0.0.1`, reject `--path /` and 3xx redirects, and enforce path-segment prefixes and request/TTL caps. **Security boundary:** `broco`'s own control daemon uses `0o077` Unix domain sockets (macOS/Linux) or Windows Named Pipes, while the temporary credential proxy intentionally uses loopback HTTP so unmodified SDKs, `curl`, and `*_BASE_URL` work without patching (best suited for single-user dev machines rather than untrusted multi-tenant hosts).
 
 ### Tracked task pass rates (`stats`)
 

@@ -22,9 +22,9 @@ broco diff auth-fix --stat
 broco review auth-fix --bg --json
 ```
 
-省略 `--by` 时，`broco review` 会自动从允许名单里挑选与原单**不同厂商**且当前额度宽裕的工人——例如 `codex` 写的改动自动交给 `claude` 盲审，或由 `codex` 盲审 `claude` 的改动。也可以显式传 `--by claude`、`--by codex`、`--by cursor-agent` 或 `--by pi:<厂商>`（`agy` 仅建议配合 API Key 或企业版使用，见[风险说明](../workers/#agy)）。
+省略 `--by` 时，`broco review` 会自动从允许名单里挑选与原单**不同厂商**且当前额度宽裕的工人——例如 `codex` 写的改动自动交给 `claude` 或 `agy` 盲审，或由 `claude` 盲审 `agy` 的改动。也可以显式传 `--by claude`、`--by codex`、`--by agy`、`--by cursor-agent` 或 `--by pi:<厂商>`。
 
-审查者在独立会话里拿到原单题面、最终回复与改动文件列表，并直接检视写单者的工作区。审查结束前请保持该工作区稳定。
+`broco review` 默认运行在**严格纯盲审模式**（`--blind` 为默认）：审查者在独立会话里只拿到原始任务指令（含经 stdin 传入的非目标与验收标准）、基线提交与改动文件列表，直接检视写单者的工作区，**刻意剥离写手最终回复**，避免被写手自信但写错的总结锚定。只有在你显式需要对比写手说明时才传 `--with-summary`。`broco` 刻意只执行单轮只读冷审，不做自动多轮改写循环；审查结束前请保持工作区稳定。
 
 回执返回的是**审查单自己的名字与轮次**。用 `broco wait <审查单名> --json` 拿到意见后，如需返工再发回 `auth-fix`，最后分别为写单者与审查者执行 `broco done`。
 
