@@ -6,12 +6,13 @@ import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { claudeAttachments, describeAttachments, formatAttachmentPrompt } from '../lib/attachments.mjs'
-import { Crew } from '../lib/crew.mjs'
+import { Crew, workerVendor } from '../lib/crew.mjs'
+import { loadCatalog, matchModel, modelCapabilities } from '../lib/model-catalog.mjs'
 import { repo } from '../lib/paths.mjs'
 import { classify, infra } from '../lib/problems.mjs'
-import { resolveCli } from '../lib/spawn-cli.mjs'
+import { museEnv, resolveCli } from '../lib/spawn-cli.mjs'
 import { Store } from '../lib/store.mjs'
-import { AgySession, agyModel, claudeResetEpoch, handleAgyEvent } from '../lib/stream-workers.mjs'
+import { AgySession, agyModel, buildMuseArgs, claudeResetEpoch, handleAgyEvent, handleMuseEvent } from '../lib/stream-workers.mjs'
 import { presets, validateTemplate } from '../lib/templates.mjs'
 import { createTree } from '../lib/worktree.mjs'
 import { writeFakeCli } from './harness.mjs'
@@ -615,4 +616,347 @@ test('resolveCli probes ~/.local/bin fallback when PATH omits it while keeping P
   assert.equal(detected.loginStatus, 'ready')
   assert.equal(detected.version, '1.5.30')
   assert.deepEqual(detected.models, ['gemini-4-neon-high'])
+})
+
+test('buildMuseArgs and museEnv construct muse exec commands, GCP XDG paths, and validate attachments', () => {
+  assert.deepEqual(
+    buildMuseArgs({ model: 'muse-ember-1.1', text: 'Implement feature' }),
+    ['exec', '--yolo', '--json', '--model', 'muse-ember-1.1', '--', 'Implement feature']
+  )
+  assert.deepEqual(
+    buildMuseArgs({
+      model: 'muse-spark-1.3',
+      session: '01a27333-e7ad-7722-b472-93d37cd92e7c',
+      thinking: 'high',
+      attachments: [{ path: '/tmp/shot.png', kind: 'image' }],
+      text: '- Leading dash prompt'
+    }),
+    [
+      'exec', '--yolo', '--json',
+      '--session-id', '01a27333-e7ad-7722-b472-93d37cd92e7c',
+      '--model', 'muse-spark-1.3',
+      '--reasoning-effort', 'high',
+      '--image', '/tmp/shot.png',
+      '--', '- Leading dash prompt'
+    ]
+  )
+  assert.deepEqual(
+    buildMuseArgs({ model: 'muse', skipPermissions: false, text: 'hello' }),
+    ['exec', '--json', '--', 'hello']
+  )
+  assert.throws(
+    () => buildMuseArgs({ model: 'muse-ember-1.1', attachments: [{ path: '/tmp/doc.pdf', kind: 'pdf' }], text: 'read' }),
+    /only supports image/
+  )
+
+  const envPosix = museEnv({ HOME: '/home/tester', XDG_CONFIG_HOME: '/wrong/cfg', XDG_DATA_HOME: '/wrong/data' }, 'linux')
+  assert.deepEqual(envPosix, {
+    XDG_CONFIG_HOME: join('/home/tester', '.config', 'muse-gcp'),
+    XDG_DATA_HOME: join('/home/tester', '.local', 'share', 'muse-gcp')
+  })
+  const envHostHome = museEnv({ HOME: '/ignored', BROCO_HOST_HOME: '/host/home' }, 'linux')
+  assert.deepEqual(envHostHome, {
+    XDG_CONFIG_HOME: join('/host/home', '.config', 'muse-gcp'),
+    XDG_DATA_HOME: join('/host/home', '.local', 'share', 'muse-gcp')
+  })
+
+  const catalog = loadCatalog('/nonexistent/overrides')
+  const ember = matchModel('muse-ember-1.1', catalog)
+  const spark = matchModel('muse-spark-1.3', catalog)
+  assert.equal(ember?.vendor, 'Meta')
+  assert.equal(spark?.vendor, 'Meta')
+  assert.equal(ember?.modalities?.context_tokens, 1007997)
+  assert.equal(workerVendor('muse', 'muse-ember-1.1', catalog), 'meta')
+  assert.equal(workerVendor('muse', null, catalog), 'meta')
+  assert.deepEqual(modelCapabilities('muse', {}, ember).input, { text: true, image: true, audio: false, video: false, pdf: false })
+})
+
+test('handleMuseEvent parses session IDs, tool lifecycle, usage, delta fallback, empty-reply errors, and failures', () => {
+  const events = []
+  const bound = []
+  const ctx = {
+    bind: (id, transport) => bound.push({ id, transport }),
+    event: (kind, payload, detail) => events.push({ kind, payload, detail })
+  }
+  const makeState = () => ({
+    transport: 'stream-json',
+    sessionId: null,
+    taskTools: new Map(),
+    stepDeltaText: '',
+    lastAssistantText: '',
+    sawAnyRecord: false,
+    sawMuseEvent: false,
+    sawOutputDelta: false,
+    sawUsage: false,
+    completed: false,
+    reply: undefined,
+    failure: undefined,
+    lastTaskError: '',
+    resultError: ''
+  })
+
+  // Normal turn with tool call + usage + terminal reply
+  const s1 = makeState()
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'session', id: 'sess-1' }, payload_type: 'runtime.command.accepted', payload: { kind: 'command_accepted' } }, s1, ctx)
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'session', id: 'sess-1' }, payload_type: 'task.lifecycle.proposed', payload: { kind: 'task_lifecycle', task_id: 't-1', event: { kind: 'proposed', task_id: 't-1', task_kind: 'tool.read_file' } } }, s1, ctx)
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'session', id: 'sess-1' }, payload_type: 'task.lifecycle.started', payload: { kind: 'task_lifecycle', task_id: 't-1', event: { kind: 'started', task_id: 't-1' } } }, s1, ctx)
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'session', id: 'sess-1' }, payload_type: 'tool.result', payload: { kind: 'tool_result', call_id: 'call-1', correlation_facts: { tool_name: 'read_file', outcome: 'success' }, text: 'Read text file `a.txt`.\n1|hello-from-file' } }, s1, ctx)
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'session', id: 'sess-1' }, payload_type: 'run.output.delta', payload: { kind: 'run_output_delta', text: 'hello-' } }, s1, ctx)
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'session', id: 'sess-1' }, payload_type: 'run.output.delta', payload: { kind: 'run_output_delta', text: 'from-file' } }, s1, ctx)
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'exec.usage', id: 'sess-1' }, payload_type: 'run.usage', payload: { kind: 'run_usage', models: [{ model: 'muse-ember-1.1', input_tokens: 33281, cached_tokens: 32756, output_tokens: 53 }] } }, s1, ctx)
+  handleMuseEvent({ schema_version: 1, stream: { kind: 'session', id: 'sess-1' }, payload_type: 'run.terminal.completed', payload: { kind: 'run_terminal', terminal: 'completed', reason: null, text: 'hello-from-file' } }, s1, ctx)
+
+  assert.deepEqual(bound, [{ id: 'sess-1', transport: 'stream-json' }])
+  assert.equal(s1.completed, true)
+  assert.equal(s1.reply, 'hello-from-file')
+  assert.equal(s1.failure, undefined)
+  assert.ok(events.some(e => e.kind === 'tool.started' && e.payload.tool === 'read_file'))
+  assert.ok(events.some(e => e.kind === 'tool.completed' && e.payload.tool === 'read_file' && e.payload.outputPreview === '1|hello-from-file'))
+  assert.equal(events.filter(e => e.detail === 'Writing reply').length, 1)
+  assert.deepEqual(events.find(e => e.kind === 'usage')?.payload, { cachedInputTokens: 32756, inputTokens: 33281 })
+
+  // Delta recovery when terminal text is empty
+  const s2 = makeState()
+  handleMuseEvent({ stream: { kind: 'session', id: 'sess-2' }, payload_type: 'run.output.delta', payload: { kind: 'run_output_delta', text: 'Recovered ' } }, s2, ctx)
+  handleMuseEvent({ stream: { kind: 'session', id: 'sess-2' }, payload_type: 'run.output.delta', payload: { kind: 'run_output_delta', text: 'answer' } }, s2, ctx)
+  handleMuseEvent({ stream: { kind: 'session', id: 'sess-2' }, payload_type: 'run.terminal.completed', payload: { kind: 'run_terminal', terminal: 'completed', reason: null, text: '' } }, s2, ctx)
+  assert.equal(s2.completed, true)
+  assert.equal(s2.reply, 'Recovered answer')
+  assert.equal(s2.failure, undefined)
+
+  // Empty completed reply without delta must surface as adapter failure, never empty success
+  const s3 = makeState()
+  handleMuseEvent({ stream: { kind: 'session', id: 'sess-3' }, payload_type: 'run.terminal.completed', payload: { kind: 'run_terminal', terminal: 'completed', reason: null, text: '' } }, s3, ctx)
+  assert.equal(s3.completed, true)
+  assert.equal(s3.reply, '')
+  assert.match(s3.failure, /CLI returned no final result/)
+  assert.equal(classify(s3.failure).class, 'adapter')
+  assert.ok(infra.includes(classify(s3.failure).class))
+
+  // Failed terminal with reason
+  const s4 = makeState()
+  handleMuseEvent({ stream: { kind: 'session', id: 'sess-4' }, payload_type: 'run.terminal.failed', payload: { kind: 'run_terminal', terminal: 'failed', reason: 'HTTP 429 Too Many Requests', text: '' } }, s4, ctx)
+  assert.equal(s4.completed, true)
+  assert.match(s4.failure, /muse turn failed: HTTP 429 Too Many Requests/)
+  assert.equal(classify(s4.failure).class, 'quota')
+
+  // Non-object JSON record throws protocol error
+  assert.throws(() => handleMuseEvent(['not-an-object'], makeState(), ctx), /CLI output did not match its expected protocol/)
+  assert.throws(() => handleMuseEvent(null, makeState(), ctx), /CLI output did not match its expected protocol/)
+})
+
+test('muse streamTurn injects GCP XDG env, supports --session-id resume, and classifies parse/protocol/API errors', async t => {
+  const dir = makeTemp(t)
+  const bin = join(dir, 'bin')
+  const work = join(dir, 'work')
+  const fakeHome = join(dir, 'home')
+  mkdirSync(bin)
+  mkdirSync(work)
+  mkdirSync(fakeHome)
+
+  writeFakeCli(bin, 'muse', [
+    "import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'",
+    "import { join } from 'node:path'",
+    'const args = process.argv.slice(2)',
+    'const emit = o => console.log(JSON.stringify(o))',
+    "const val = f => args.includes(f) ? args[args.indexOf(f) + 1] : null",
+    "const prompt = args.at(-1)",
+    'const envCheck = {',
+    '  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? null,',
+    '  XDG_DATA_HOME: process.env.XDG_DATA_HOME ?? null,',
+    '  BROCO_IN_WORKER: process.env.BROCO_IN_WORKER ?? null,',
+    '  CLAUDECODE: process.env.CLAUDECODE ?? null,',
+    '  CODEX_THREAD_ID: process.env.CODEX_THREAD_ID ?? null',
+    '}',
+    "appendFileSync(join(process.cwd(), 'muse-calls.jsonl'), JSON.stringify({ args, envCheck }) + '\\n')",
+    "if (prompt === 'BAD_JSON') { console.log('not valid json at all'); process.exit(0) }",
+    "if (prompt === 'WRONG_SCHEMA') { emit({ unrelated: true }); process.exit(0) }",
+    "if (prompt === 'TRUNCATED_STREAM') {",
+    "  emit({ schema_version: 1, stream: { kind: 'session', id: 'muse-sess-trunc' }, payload_type: 'run.lifecycle.started', payload: { kind: 'run_started' } })",
+    '  process.exit(0)',
+    '}',
+    "if (prompt === 'EMPTY_REPLY') {",
+    "  emit({ schema_version: 1, stream: { kind: 'session', id: 'muse-sess-empty' }, payload_type: 'run.terminal.completed', payload: { kind: 'run_terminal', terminal: 'completed', reason: null, text: '' } })",
+    '  process.exit(0)',
+    '}',
+    "if (prompt === 'TRIGGER_429') {",
+    "  emit({ schema_version: 1, stream: { kind: 'session', id: 'muse-sess-429' }, payload_type: 'run.terminal.failed', payload: { kind: 'run_terminal', terminal: 'failed', reason: 'HTTP 429 rate limit exceeded', text: '' } })",
+    "  console.error('run ended with Failed: HTTP 429 rate limit exceeded')",
+    '  process.exit(1)',
+    '}',
+    "if (prompt === 'TRIGGER_AUTH') {",
+    "  console.error('missing meta credentials: run `muse login`')",
+    '  process.exit(1)',
+    '}',
+    "const sid = val('--session-id') || 'muse-sess-fixed-1'",
+    "emit({ schema_version: 1, stream: { kind: 'session', id: sid }, payload_type: 'runtime.command.accepted', payload: { kind: 'command_accepted' } })",
+    "if (!val('--session-id')) {",
+    "  writeFileSync(join(process.cwd(), 'muse-memo.txt'), prompt)",
+    "  emit({ schema_version: 1, stream: { kind: 'session', id: sid }, payload_type: 'run.output.delta', payload: { kind: 'run_output_delta', text: 'ACK secret-muse-7788' } })",
+    "  emit({ schema_version: 1, stream: { kind: 'exec.usage', id: sid }, payload_type: 'run.usage', payload: { kind: 'run_usage', models: [{ model: val('--model'), input_tokens: 33000, cached_tokens: 0, output_tokens: 15 }] } })",
+    "  emit({ schema_version: 1, stream: { kind: 'session', id: sid }, payload_type: 'run.terminal.completed', payload: { kind: 'run_terminal', terminal: 'completed', reason: null, text: 'ACK secret-muse-7788' } })",
+    '} else {',
+    "  const saved = readFileSync(join(process.cwd(), 'muse-memo.txt'), 'utf8')",
+    "  const reply = 'recalled:' + (saved.includes('MUSE_CODE_55') ? 'yes' : 'no')",
+    "  emit({ schema_version: 1, stream: { kind: 'exec.usage', id: sid }, payload_type: 'run.usage', payload: { kind: 'run_usage', models: [{ model: val('--model'), input_tokens: 33200, cached_tokens: 32700, output_tokens: 20 }] } })",
+    "  emit({ schema_version: 1, stream: { kind: 'session', id: sid }, payload_type: 'run.terminal.completed', payload: { kind: 'run_terminal', terminal: 'completed', reason: null, text: reply } })",
+    '}'
+  ])
+
+  const childCode = [
+    "import { streamTurn } from './lib/stream-workers.mjs'",
+    'const cfg = JSON.parse(process.argv[1])',
+    'const events1 = [], events2 = []',
+    'let session = null',
+    'const reply1 = await streamTurn({',
+    "  provider: 'muse', model: 'muse-ember-1.1', thinking: 'high',",
+    "  cwd: cfg.work, marker: cfg.marker, text: 'Remember MUSE_CODE_55',",
+    '  signal: new AbortController().signal, owner() {}, ready() {},',
+    '  bind: id => { session = id },',
+    '  event: (kind, payload, detail) => events1.push({ kind, payload, detail })',
+    '})',
+    'const reply2 = await streamTurn({',
+    "  provider: 'muse', model: 'muse-spark-1.3', session,",
+    "  cwd: cfg.work, marker: cfg.marker, text: 'Recall code',",
+    '  signal: new AbortController().signal, owner() {}, ready() {},',
+    '  bind: id => { session = id },',
+    '  event: (kind, payload, detail) => events2.push({ kind, payload, detail })',
+    '})',
+    'const errs = {}',
+    "for (const key of ['BAD_JSON', 'WRONG_SCHEMA', 'TRUNCATED_STREAM', 'EMPTY_REPLY', 'TRIGGER_429', 'TRIGGER_AUTH']) {",
+    '  try {',
+    '    await streamTurn({',
+    "      provider: 'muse', model: 'muse-ember-1.1', cwd: cfg.work, marker: cfg.marker, text: key,",
+    '      signal: new AbortController().signal, owner() {}, ready() {}, bind() {}, event() {}',
+    '    })',
+    '  } catch (err) { errs[key] = { message: err.message, problem: err.problem ?? null } }',
+    '}',
+    'console.log(JSON.stringify({ reply1, reply2, session, events1, events2, errs }))'
+  ].join('\n')
+
+  const out = await runInChild(
+    {
+      PATH: bin + delimiter + process.env.PATH,
+      HOME: fakeHome,
+      BROCO_HOST_HOME: fakeHome,
+      XDG_CONFIG_HOME: '/wrong/xdg/config',
+      XDG_DATA_HOME: '/wrong/xdg/data',
+      CLAUDECODE: '1',
+      CODEX_THREAD_ID: 'host-codex',
+      TEST_MUSE_SECRET: 'secret-muse-7788'
+    },
+    childCode,
+    { work, marker: join(dir, 'marker') }
+  )
+
+  assert.equal(out.session, 'muse-sess-fixed-1')
+  assert.equal(out.reply1, 'ACK [redacted]')
+  assert.equal(out.reply2, 'recalled:yes')
+  assert.deepEqual(out.events2.find(e => e.kind === 'usage')?.payload, { cachedInputTokens: 32700, inputTokens: 33200 })
+
+  const calls = readFileSync(join(work, 'muse-calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(calls.length, 8)
+  assert.deepEqual(calls[0].args, ['exec', '--yolo', '--json', '--model', 'muse-ember-1.1', '--reasoning-effort', 'high', '--', 'Remember MUSE_CODE_55'])
+  assert.deepEqual(calls[0].envCheck, {
+    XDG_CONFIG_HOME: join(fakeHome, '.config', 'muse-gcp'),
+    XDG_DATA_HOME: join(fakeHome, '.local', 'share', 'muse-gcp'),
+    BROCO_IN_WORKER: '1',
+    CLAUDECODE: null,
+    CODEX_THREAD_ID: null
+  })
+  assert.deepEqual(calls[1].args, ['exec', '--yolo', '--json', '--session-id', 'muse-sess-fixed-1', '--model', 'muse-spark-1.3', '--', 'Recall code'])
+
+  assert.equal(out.errs.BAD_JSON.problem.class, 'adapter')
+  assert.match(out.errs.BAD_JSON.message, /expected protocol/)
+  assert.equal(out.errs.WRONG_SCHEMA.problem.class, 'adapter')
+  assert.match(out.errs.WRONG_SCHEMA.message, /expected protocol/)
+  assert.equal(out.errs.TRUNCATED_STREAM.problem.class, 'adapter')
+  assert.match(out.errs.TRUNCATED_STREAM.message, /CLI returned no final result/)
+  assert.equal(out.errs.EMPTY_REPLY.problem.class, 'adapter')
+  assert.match(out.errs.EMPTY_REPLY.message, /CLI returned no final result/)
+  assert.equal(out.errs.TRIGGER_429.problem.class, 'quota')
+  assert.equal(out.errs.TRIGGER_429.problem.retryable, true)
+  assert.equal(out.errs.TRIGGER_AUTH.problem.class, 'auth')
+  assert.equal(out.errs.TRIGGER_AUTH.problem.retryable, false)
+})
+
+test('detectCli probes ~/.local/bin/muse fallback with GCP XDG env, ignores stderr noise, hides secrets, and leaves quota unreported', { skip: process.platform === 'win32' }, async t => {
+  const dir = makeTemp(t)
+  const fakeHome = join(dir, 'home')
+  const localBin = join(fakeHome, '.local', 'bin')
+  const museCfgDir = join(fakeHome, '.config', 'muse-gcp', 'muse')
+  const emptyBin = join(dir, 'empty-bin')
+  mkdirSync(localBin, { recursive: true })
+  mkdirSync(museCfgDir, { recursive: true })
+  mkdirSync(emptyBin, { recursive: true })
+
+  writeFileSync(join(museCfgDir, 'settings.json'), JSON.stringify({
+    provider: 'meta',
+    model: 'muse-ember-1.1',
+    endpoint_transport: { auth: 'bearer', bearer_command: 'secret-token-never-leak-4411' },
+    model_catalog: [
+      { model_id: 'muse-spark-1.3', display_label: 'Muse Spark 1.3 (Google Cloud)', context_limit: 1007997 },
+      {
+        model_id: 'muse-ember-1.1',
+        display_label: 'Muse Ember 1.1 (Google Cloud)',
+        context_limit: 1007997,
+        is_default: true,
+        reasoning_effort_variants: [{ tier: 'minimal' }, { tier: 'low' }, { tier: 'medium' }, { tier: 'high' }, { tier: 'xhigh' }, { tier: 'max' }]
+      }
+    ]
+  }))
+
+  const modeFile = join(dir, 'muse-mode.txt')
+  writeFileSync(modeFile, 'ready')
+
+  writeFakeCli(localBin, 'muse', [
+    "import { readFileSync } from 'node:fs'",
+    'const args = process.argv.slice(2)',
+    "if (!process.env.XDG_CONFIG_HOME?.endsWith('/.config/muse-gcp') || !process.env.XDG_DATA_HOME?.endsWith('/.local/share/muse-gcp')) {",
+    "  console.error('wrong XDG env: ' + process.env.XDG_CONFIG_HOME + ' / ' + process.env.XDG_DATA_HOME)",
+    '  process.exit(1)',
+    '}',
+    "if (args.includes('--version')) { console.log('Muse Code 1.4.28 (1.4.28-R10562.1)'); process.exit(0) }",
+    "if (args[0] === 'exec' && args.includes('--list-models')) {",
+    "  console.error('muse: local session messaging disabled: session logging is required')",
+    `  if (readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim() === 'signed-out') {`,
+    "    console.error('missing meta credentials: run `muse login`')",
+    '    process.exit(1)',
+    '  }',
+    "  console.log('muse-ember-1.1\\nmuse-spark-1.3')",
+    '  process.exit(0)',
+    '}',
+    'process.exit(2)'
+  ])
+
+  const detected = await runInChild(
+    {
+      PATH: emptyBin + ':' + join(process.execPath, '..'),
+      HOME: fakeHome,
+      BROCO_HOST_HOME: fakeHome,
+      XDG_CONFIG_HOME: '/wrong/config',
+      XDG_DATA_HOME: '/wrong/data'
+    },
+    [
+      "import { writeFileSync } from 'node:fs'",
+      "import { detectCli } from './lib/detect.mjs'",
+      'const cfg = JSON.parse(process.argv[1])',
+      'const ready = await detectCli("muse", process.cwd(), { refresh: true })',
+      'writeFileSync(cfg.modeFile, "signed-out")',
+      'const signedOut = await detectCli("muse", process.cwd(), { refresh: true })',
+      'console.log(JSON.stringify({ ready, signedOut }))'
+    ].join('\n'),
+    { modeFile }
+  )
+
+  assert.equal(detected.ready.installed, true)
+  assert.equal(detected.ready.version, 'Muse Code 1.4.28 (1.4.28-R10562.1)')
+  assert.equal(detected.ready.loginStatus, 'ready')
+  assert.equal(detected.ready.defaultModel, 'muse-ember-1.1')
+  assert.deepEqual(detected.ready.efforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(detected.ready.models.map(m => m.id), ['muse-ember-1.1', 'muse-spark-1.3'])
+  assert.equal(detected.ready.models[0].contextWindow, 1007997)
+  assert.equal(detected.ready.quota, undefined)
+  assert.equal(JSON.stringify(detected.ready).includes('secret-token-never-leak-4411'), false)
+  assert.equal(detected.signedOut.loginStatus, 'signed-out')
 })

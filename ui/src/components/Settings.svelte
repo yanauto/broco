@@ -67,7 +67,7 @@
       })
     }
     if (scope === 'global') {
-      return list.filter(w => ['claude', 'codex', 'agy', 'cursor-agent'].includes(w.id) || Object.prototype.hasOwnProperty.call(effective.entries ?? {}, w.id))
+      return list.filter(w => ['claude', 'codex', 'agy', 'cursor-agent', 'muse'].includes(w.id) || Object.prototype.hasOwnProperty.call(effective.entries ?? {}, w.id))
     }
     return []
   })

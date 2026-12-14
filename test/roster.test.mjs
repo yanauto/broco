@@ -23,18 +23,22 @@ async function api(h) {
 }
 
 test('roster reads CLI metadata, reflects project overrides, and note proposals require explicit acceptance', async t => {
-  const h=harness(t), p=await h.json('init','--allow','codex,claude,agy,cursor-agent,pi:deepseek','--default-worker','codex'), web=await api(h)
+  const h=harness(t), p=await h.json('init','--allow','codex,claude,agy,cursor-agent,muse,pi:deepseek','--default-worker','codex'), web=await api(h)
   const r=await h.json('roster')
-  assert.equal(r.workers.length,5)
+  assert.equal(r.workers.length,6)
   assert.equal(r.workers[0].loginStatus,'ready')
   assert.equal(r.workers[0].defaultModel,'fixture-model')
   assert.deepEqual(r.workers[0].efforts,['low','medium'])
   assert.equal(r.workers.find(w=>w.id==='claude').loginStatus,'ready')
   assert.equal(r.workers.find(w=>w.id==='agy').defaultModel,'fixture-model')
+  assert.equal(r.workers.find(w=>w.id==='muse').loginStatus,'ready')
+  assert.equal(r.workers.find(w=>w.id==='muse').defaultModel,'muse-ember-1.1')
+  assert.equal(r.workers.find(w=>w.id==='muse').quota,null)
   writeFileSync(join(h.cwd,'fixture-signed-out'),'')
   const afterSignOut = await h.json('roster')
   assert.equal(afterSignOut.workers.some(w=>w.id==='cursor-agent'),false)
   assert.equal(afterSignOut.workers.some(w=>w.id==='claude'),false)
+  assert.equal(afterSignOut.workers.some(w=>w.id==='muse'),false)
   const global=await web('settings/global')
   Object.assign(global,{allow:['codex'],worker:'codex',rules:['Keep changes scoped'],entries:{codex:{model:'fixture-model',effort:'low',note:'User note'}}})
   await web('settings/global',global)
@@ -75,7 +79,7 @@ test('new dispatch uses hot settings, in-flight model stays fixed, revoked worke
   assert.equal(next.worker,'agy');assert.equal(next.reminders.length,1)
 })
 
-for(const worker of ['agy','cursor-agent','claude']) test(worker+' resumes, queues interjections, shows changes, reviews and stops',async t=>{
+for(const worker of ['agy','cursor-agent','claude','muse']) test(worker+' resumes, queues interjections, shows changes, reviews and stops',async t=>{
   const h=harness(t),web=await api(h)
   execFileSync('git',['init','-q'],{cwd:h.cwd});execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-qm','base'],{cwd:h.cwd})
   const p=await h.json('init','--allow',worker+',codex','--default-worker',worker)
@@ -83,6 +87,7 @@ for(const worker of ['agy','cursor-agent','claude']) test(worker+' resumes, queu
   const one=await h.json('show','memory')
   if(worker==='agy') assert.equal(one.cacheRatio,80/180)
   if(worker==='claude') assert.equal(one.cacheRatio,80/200)
+  if(worker==='muse') assert.equal(one.cacheRatio,80/200)
   assert.equal((await h.json('say','memory','recall')).reply,'trail')
   assert.equal((await h.json('show','memory')).session,one.session)
   await h.json('say','queued','hold','--bg')

@@ -26,7 +26,8 @@
       "backup": [
         "gemini-3.8-flash",
         "claude-sonnet-4-6",
-        "deepseek-v4.1-flash"
+        "deepseek-v4.1-flash",
+        "muse-ember-1.1"
       ]
     },
     "fast_cheap_bulk": {
@@ -51,7 +52,8 @@
         "gemini-4-argon",
         "claude-opus-4-6",
         "gpt-6.1-sol",
-        "glm-5.3"
+        "glm-5.3",
+        "muse-spark-1.3"
       ],
       "note": "Prefer a different vendor from the writer."
     },
@@ -856,6 +858,64 @@
         ],
         "context_tokens": 128000,
         "max_output_tokens": 16384
+      }
+    },
+    {
+      "id": "muse-ember-1.1",
+      "vendor": "Meta",
+      "tier": "workhorse",
+      "grade": "A",
+      "speed": "medium",
+      "as_of": "2026-12-14",
+      "best_for": [
+        "writing code",
+        "agentic workflows",
+        "long context"
+      ],
+      "summary": {
+        "en": "Meta's Muse Ember 1.1 default coding writer via Muse CLI (GCP); supports configurable reasoning effort and ~1M context.",
+        "zh": "Meta Muse CLI 默认写手模型（走 GCP 通路），支持多档推理强度与约 1M 上下文。"
+      },
+      "confidence": "probable",
+      "modalities": {
+        "input": [
+          "text",
+          "image"
+        ],
+        "output": [
+          "text"
+        ],
+        "context_tokens": 1007997,
+        "max_output_tokens": null
+      }
+    },
+    {
+      "id": "muse-spark-1.3",
+      "vendor": "Meta",
+      "tier": "flagship",
+      "grade": "A",
+      "speed": "medium",
+      "as_of": "2026-12-14",
+      "best_for": [
+        "review",
+        "find bugs",
+        "deep reasoning"
+      ],
+      "summary": {
+        "en": "Meta's Muse Spark 1.3 model via Muse CLI (GCP); suited for independent cross-vendor code review and reasoning.",
+        "zh": "Meta Muse CLI 审查与推理模型（走 GCP 通路），适合做异源独立代码审查。"
+      },
+      "confidence": "probable",
+      "modalities": {
+        "input": [
+          "text",
+          "image"
+        ],
+        "output": [
+          "text"
+        ],
+        "context_tokens": 1007997,
+        "max_output_tokens": null
       }
     }
   ],

@@ -62,7 +62,7 @@ export function activeWorkerIds(ticketsByProject) {
 export function buildCrewTelemetry(roster, ticketsByProject) {
   const raw = roster?.workers ?? []
   const allowed = raw.filter(w => w.allowed)
-  const pool = allowed.length ? allowed : raw.filter(w => w.installed && ['claude', 'codex', 'agy', 'cursor-agent'].includes(w.id))
+  const pool = allowed.length ? allowed : raw.filter(w => w.installed && ['claude', 'codex', 'agy', 'cursor-agent', 'muse'].includes(w.id))
   const workingSet = activeWorkerIds(ticketsByProject)
   const defaultId = roster?.defaultWorker || ''
 

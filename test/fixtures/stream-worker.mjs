@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 const args = process.argv.slice(2), cli = basename(process.argv[1])
 const value = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : args.find(s => s.startsWith(flag + '='))?.slice(flag.length + 1) ?? null
 const emit = e => console.log(JSON.stringify(e))
-if (args.includes('--version')) { console.log(cli === 'claude' ? '2.1.325 (Claude Code)' : 'fixture 1.0'); process.exit() }
+if (args.includes('--version')) { console.log(cli === 'claude' ? '2.1.325 (Claude Code)' : cli === 'muse' ? 'Muse Code 1.4.28 (fixture)' : 'fixture 1.0'); process.exit() }
 if (cli === 'claude' && args[0] === 'auth' && args[1] === 'status') {
   if (existsSync('fixture-signed-out') || existsSync('claude-signed-out')) {
     emit({ loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' })
@@ -18,6 +18,15 @@ if (cli === 'claude' && args[0] === 'auth' && args[1] === 'status') {
 }
 if (args.includes('status')) { console.log(existsSync('fixture-signed-out') ? 'Not logged in' : 'Logged in'); process.exit() }
 if (args.includes('models') || args.includes('--list-models')) {
+  if (cli === 'muse') {
+    console.error('muse: local session messaging disabled: session logging is required')
+    if (existsSync('fixture-signed-out') || existsSync('muse-signed-out')) {
+      console.error('missing meta credentials: run `muse login`')
+      process.exit(1)
+    }
+    console.log('muse-ember-1.1\nmuse-spark-1.3')
+    process.exit(0)
+  }
   console.log(cli === 'agy'
     ? (existsSync('fixture-agy-models.txt') ? readFileSync('fixture-agy-models.txt', 'utf8').trim() : 'fixture-model\tFixture model')
     : 'fixture-model - Fixture model (default)')
@@ -121,8 +130,13 @@ if (cli === 'agy') {
   }
   process.stdin.setEncoding('utf8')
   for await (const chunk of process.stdin) stdinText += chunk
+} else if (cli === 'muse') {
+  if (args[0] !== 'exec' || !args.includes('--json')) {
+    console.error('muse expected exec --json')
+    process.exit(2)
+  }
 }
-const id = value('--conversation') || value('--resume') || randomUUID()
+const id = value('--conversation') || value('--resume') || value('--session-id') || randomUUID()
 mkdirSync('fixture-sessions', { recursive: true })
 const file = join('fixture-sessions', id)
 const prompt = (cli === 'agy' || cli === 'claude') ? stdinText : (value('--prompt') ?? args.at(-1))
@@ -135,6 +149,7 @@ if (prompt.startsWith('remember ')) { writeFileSync(file, prompt.slice(9)); repl
 if (prompt === 'recall' || prompt.includes('from my previous message')) reply = readFileSync(file, 'utf8')
 if (cli === 'agy') emit({ event: 'init', conversation_id: id })
 else if (cli === 'cursor-agent' || cli === 'claude') emit({ type: 'system', subtype: 'init', session_id: id, model: value('--model') || 'claude-opus-5-5' })
+else if (cli === 'muse') emit({ schema_version: 1, stream: { kind: 'session', id }, payload_type: 'runtime.command.accepted', payload: { kind: 'command_accepted' } })
 if (prompt === 'hold') while (!existsSync('release-stream')) await sleep(30)
 if (prompt === 'write fixture') writeFileSync('stream-proof.txt', 'proof')
 if (prompt === 'spend quota') writeFileSync('agy-quota-spent', '')
@@ -148,4 +163,8 @@ if (cli === 'agy') {
 } else if (cli === 'cursor-agent') {
   emit({ type: 'tool_call', subtype: 'completed', session_id: id })
   emit({ type: 'result', subtype: 'success', session_id: id, is_error: false, result: reply })
+} else if (cli === 'muse') {
+  emit({ schema_version: 1, stream: { kind: 'session', id }, payload_type: 'run.output.delta', payload: { kind: 'run_output_delta', text: reply } })
+  emit({ schema_version: 1, stream: { kind: 'exec.usage', id }, payload_type: 'run.usage', payload: { kind: 'run_usage', models: [{ model: value('--model') || 'muse-ember-1.1', input_tokens: 200, cached_tokens: 80, output_tokens: 10, reasoning_tokens: 5, calls: 1 }] } })
+  emit({ schema_version: 1, stream: { kind: 'session', id }, payload_type: 'run.terminal.completed', payload: { kind: 'run_terminal', terminal: 'completed', reason: null, text: reply } })
 } else emit({ id: args.includes('--wrong-id') ? randomUUID() : id, reply })
