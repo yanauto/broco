@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
-import { repo } from '../lib/paths.mjs'
+import { repo, socketFor } from '../lib/paths.mjs'
 import { harness, prependPath, until, writeFakeCli } from './harness.mjs'
 
 const exec = promisify(execFile)
@@ -362,4 +364,204 @@ test('restartRunner detects when another client already restarted the runner and
   const offlineStatus = JSON.parse((await runCli(['status', '--json'], { env: h.env, cwd: h.cwd })).stdout)
   assert.equal(offlineStatus.runner.online, false)
   assert.match(offlineStatus.runner.lastStopReason ?? '', /^shutdown-rpc:proxy-self-heal:caller=\d+$/)
+})
+
+test('active-work guard fails closed when /status is unreachable and dispatch-throw JSON retains runnerSelfHeal', async t => {
+  const h = harness(t)
+  const socket = socketFor(h.data)
+  if (process.platform !== 'win32') rmSync(socket, { force: true })
+  const fakePid = 999990
+  let statusMode = 'error'
+  const requests = []
+  const server = createServer((req, res) => {
+    requests.push([req.method, req.url])
+    if (req.url === '/ready') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ pid: fakePid, protocol: 15, credentialProxy: true }))
+      return
+    }
+    if (req.url === '/status') {
+      if (statusMode === 'reset') {
+        req.socket.destroy()
+        return
+      }
+      res.setHeader('Content-Type', 'application/json')
+      if (statusMode === 'incomplete') {
+        res.end(JSON.stringify({ runner: {}, totals: {} }))
+        return
+      }
+      res.statusCode = 400
+      res.end(JSON.stringify({ error: 'status probe unavailable' }))
+      return
+    }
+    if (req.url === '/context') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ found: true, projectId: 'proj-1', database: join(h.data, 'tickets.sqlite'), defaultCwd: h.cwd, implicit: false, globalConfigured: true }))
+      return
+    }
+    if (req.url === '/say' || req.url === '/map') {
+      res.setHeader('Content-Type', 'application/json')
+      res.statusCode = 400
+      res.end(JSON.stringify({ error: 'HTTP 407 Proxy Authentication Required' }))
+      return
+    }
+    if (req.url === '/shutdown') {
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ status: 'offline' }))
+      return
+    }
+    res.statusCode = 400
+    res.end(JSON.stringify({ error: 'unexpected endpoint: ' + req.url }))
+  })
+  server.listen(socket)
+  await once(server, 'listening')
+  try {
+    const script = "import { restartRunner } from './lib/client.mjs'\n" +
+      'const res = await restartRunner({ previousPid: Number(process.argv[1]) })\n' +
+      'console.log(JSON.stringify(res))\n'
+
+    for (const mode of ['error', 'reset', 'incomplete']) {
+      statusMode = mode
+      const { stdout } = await exec(process.execPath, ['--input-type=module', '-e', script, String(fakePid)], { cwd: repo, env: h.env, timeout: 15000 })
+      const outcome = JSON.parse(stdout.trim())
+      assert.equal(outcome.restarted, false, mode)
+      assert.equal(outcome.alreadyRestarted, false, mode)
+      assert.equal(outcome.skipped, 'status-unreachable', mode)
+      assert.ok(outcome.statusError, mode)
+    }
+    assert.equal(requests.some(([, u]) => u === '/shutdown'), false)
+
+    statusMode = 'error'
+    const sayFail = await runCli(['say', 'blocked-by-status', 'hello', '--json'], { env: h.env, cwd: h.cwd })
+    assert.notEqual(sayFail.code, 0)
+    assert.equal(requests.some(([, u]) => u === '/shutdown'), false)
+    assert.match(sayFail.stderr, /Runner self-heal skipped:.*status could not be verified/)
+    const sayJson = JSON.parse(sayFail.stdout.trim())
+    assert.match(sayJson.error, /407 Proxy Authentication Required/)
+    assert.equal(sayJson.runnerSelfHeal.triggered, true)
+    assert.equal(sayJson.runnerSelfHeal.restarted, false)
+    assert.equal(sayJson.runnerSelfHeal.skipped, 'status-unreachable')
+    assert.match(sayJson.runnerSelfHeal.statusError, /status probe unavailable/)
+
+    statusMode = 'reset'
+    const mapFail = await runCli(['map', 'blocked-map', '--brief', '{input}', '--inputs', 'a', '--json'], { env: h.env, cwd: h.cwd })
+    assert.notEqual(mapFail.code, 0)
+    assert.equal(requests.some(([, u]) => u === '/shutdown'), false)
+    assert.match(mapFail.stderr, /Runner self-heal skipped:.*status could not be verified/)
+    const mapJson = JSON.parse(mapFail.stdout.trim())
+    assert.match(mapJson.error, /407 Proxy Authentication Required/)
+    assert.equal(mapJson.runnerSelfHeal.triggered, true)
+    assert.equal(mapJson.runnerSelfHeal.restarted, false)
+    assert.equal(mapJson.runnerSelfHeal.skipped, 'status-unreachable')
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve))
+    if (process.platform !== 'win32') rmSync(socket, { force: true })
+  }
+})
+
+test('sync dispatch-throw self-heal records bro.self_heal timeline on review re-send and batch retry', async t => {
+  const h = harness(t)
+  const fakeBin = join(h.base, 'fake-bin')
+  mkdirSync(fakeBin)
+  const { validProxyFile } = makeProxyAwareAgy(fakeBin, h.cwd)
+  const envFresh = prependPath({ ...h.env }, fakeBin)
+  delete envFresh.HTTPS_PROXY
+
+  writeFileSync(validProxyFile, '')
+  assert.equal((await runCli(['init', '--allow', 'codex,agy', '--default-worker', 'codex', '--concurrency', '2', '--json'], { env: envFresh, cwd: h.cwd })).code, 0)
+  assert.equal((await runCli(['say', 'writer', 'write change', '--worker', 'codex', '--json'], { env: envFresh, cwd: h.cwd })).code, 0)
+
+  const staleEnv = { ...envFresh, HTTPS_PROXY: 'http://user:expired@127.0.0.1:18080' }
+  assert.equal((await runCli(['map', 'batch-sync', '--brief', '{input}', '--inputs', 'shard-a,shard-b', '--worker', 'agy', '--bg', '--json'], { env: staleEnv, cwd: h.cwd })).code, 0)
+  await until(async () => {
+    const res = await runCli(['show', 'batch-sync', '--json'], { env: envFresh, cwd: h.cwd })
+    if (res.code !== 0) return false
+    const detail = JSON.parse(res.stdout)
+    return detail.finished && detail.counts.error === 2
+  })
+
+  const projectId = readFileSync(join(h.cwd, '.broco', 'project-id'), 'utf8').trim()
+  const database = join(h.data, 'projects', projectId, 'tickets.sqlite')
+  assert.equal((await runCli(['shutdown'], { env: envFresh, cwd: h.cwd })).code, 0)
+
+  const startProxyFailMock = async (failPath, fakePid) => {
+    const socket = socketFor(h.data)
+    if (process.platform !== 'win32') rmSync(socket, { force: true })
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      if (req.url === '/ready') {
+        res.end(JSON.stringify({ pid: fakePid, protocol: 15, credentialProxy: true }))
+        return
+      }
+      if (req.url === '/context') {
+        res.end(JSON.stringify({ found: true, projectId, database, defaultCwd: h.cwd, implicit: false, globalConfigured: true }))
+        return
+      }
+      if (req.url === '/status') {
+        res.end(JSON.stringify({ runner: { activeProxies: 0 }, totals: { running: 0, queued: 0 } }))
+        return
+      }
+      if (req.url === failPath) {
+        res.statusCode = 400
+        res.end(JSON.stringify({ error: 'HTTP 407 Proxy Authentication Required' }))
+        return
+      }
+      if (req.url === '/shutdown') {
+        res.once('finish', () => server.close())
+        res.end(JSON.stringify({ status: 'offline' }))
+        return
+      }
+      res.statusCode = 400
+      res.end(JSON.stringify({ error: 'unexpected endpoint: ' + req.url }))
+    })
+    server.listen(socket)
+    await once(server, 'listening')
+    t.after(async () => {
+      if (server.listening) await new Promise(resolve => server.close(resolve))
+    })
+    return server
+  }
+
+  const fakeReviewPid = 999991
+  await startProxyFailMock('/review', fakeReviewPid)
+  const reviewRes = await runCli(['review', 'writer', '--by', 'agy', '--json'], { env: envFresh, cwd: h.cwd })
+  assert.equal(reviewRes.code, 0, reviewRes.stderr)
+  const realPid1 = await h.runnerPid()
+  assert.notEqual(realPid1, fakeReviewPid)
+  const parsedReview = JSON.parse(reviewRes.stdout)
+  assert.equal(parsedReview.status, 'done')
+  assert.equal(parsedReview.reviewMode, 'blind')
+  assert.equal(parsedReview.runnerSelfHeal.restarted, true)
+  assert.equal(parsedReview.runnerSelfHeal.previousPid, fakeReviewPid)
+  assert.equal(parsedReview.runnerSelfHeal.pid, realPid1)
+  assert.match(reviewRes.stderr, /Runner self-heal:.*restarted runner/)
+  const reviewShow = JSON.parse((await runCli(['show', parsedReview.name, '--json'], { env: envFresh, cwd: h.cwd })).stdout)
+  const reviewHealEvents = reviewShow.timeline.filter(e => e.kind === 'bro.self_heal')
+  assert.equal(reviewHealEvents.length, 1)
+  assert.equal(reviewHealEvents[0].turn, 1)
+  assert.match(reviewHealEvents[0].summary, new RegExp(String(fakeReviewPid) + '\\s*->\\s*' + String(realPid1)))
+
+  assert.equal((await runCli(['shutdown'], { env: envFresh, cwd: h.cwd })).code, 0)
+  const fakeBatchPid = 999992
+  await startProxyFailMock('/retry', fakeBatchPid)
+  const batchRetryRes = await runCli(['retry', 'batch-sync', '--json'], { env: envFresh, cwd: h.cwd })
+  assert.equal(batchRetryRes.code, 0, batchRetryRes.stderr)
+  const realPid2 = await h.runnerPid()
+  assert.notEqual(realPid2, fakeBatchPid)
+  const parsedBatch = JSON.parse(batchRetryRes.stdout)
+  assert.equal(parsedBatch.counts.review, 2)
+  assert.equal(parsedBatch.counts.error, 0)
+  assert.equal(parsedBatch.runnerSelfHeal.restarted, true)
+  assert.equal(parsedBatch.runnerSelfHeal.previousPid, fakeBatchPid)
+  assert.equal(parsedBatch.runnerSelfHeal.pid, realPid2)
+  assert.deepEqual(parsedBatch.runnerSelfHeal.retriedShards, ['batch-sync-1', 'batch-sync-2'])
+  assert.match(batchRetryRes.stderr, /Runner self-heal:.*restarted runner/)
+
+  for (const shardName of ['batch-sync-1', 'batch-sync-2']) {
+    const shardShow = JSON.parse((await runCli(['show', shardName, '--json'], { env: envFresh, cwd: h.cwd })).stdout)
+    const healEvents = shardShow.timeline.filter(e => e.kind === 'bro.self_heal')
+    assert.equal(healEvents.length, 1, shardName)
+    assert.equal(healEvents[0].turn, 2, shardName)
+    assert.match(healEvents[0].summary, new RegExp(String(fakeBatchPid) + '\\s*->\\s*' + String(realPid2)))
+  }
 })
