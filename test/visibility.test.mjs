@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { classify, hint } from '../lib/problems.mjs'
+import { classify, hint, infra } from '../lib/problems.mjs'
 import { codexQuota, quotaText, tight } from '../lib/quota.mjs'
 import { Roster } from '../lib/roster.mjs'
 import { Store, handoffPrompt } from '../lib/store.mjs'
 import { Crew } from '../lib/crew.mjs'
-import { ticketRecords } from '../lib/stats.mjs'
+import { summarize, ticketRecords } from '../lib/stats.mjs'
 import { harness } from './harness.mjs'
 
 test('context warning uses the latest input measurement, carries across turns, and clears after compaction', () => {
@@ -173,6 +173,79 @@ test('failure text from each worker maps to an actionable class', () => {
   assert.equal(classify('anything', { codex: { httpConnectionFailed: { httpStatusCode: 502 } } }).class, 'network')
   assert.equal(hint(classify('x')), null)
   assert.match(hint(classify('x', { codex: 'usageLimitExceeded', resetsAt: 1795000000 })), /额度用尽，.*重置/)
+
+  const proxyErrors = [
+    'agy turn failed: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": Proxy Authentication Required',
+    'HTTP 407 Proxy Authentication Required',
+    'request failed with status code 407',
+    'proxyconnect tcp: dial tcp 10.0.0.1:8080: 407 Proxy Auth Failed'
+  ]
+  for (const msg of proxyErrors) {
+    const p = classify(msg)
+    assert.equal(p.class, 'proxy', msg)
+    assert.equal(p.retryable, true, msg)
+    assert.ok(infra.includes(p.class))
+    assert.match(hint(p), /broco shutdown/)
+    assert.doesNotMatch(hint(p), /重新登录|log in again/)
+  }
+
+  for (const msg of [
+    'CLI returned no final result',
+    'agy permission denied (Bash): CLI returned no final result',
+    'CLI output did not match its expected protocol',
+    'Missing native session ID'
+  ]) {
+    const p = classify(msg)
+    assert.equal(p.class, 'adapter', msg)
+    assert.ok(infra.includes(p.class))
+    assert.ok(hint(p))
+  }
+})
+
+test('stats count unclosed and closed adapter/proxy failures in infraFailures without distorting passRate', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cc-bro-infra-stats-'))
+  const store = new Store(false, join(dir, 'tickets.sqlite'))
+  t.after(() => { store.db.close(); rmSync(dir, { recursive: true, force: true }) })
+
+  const agyWrite = store.create('fix-price', dir, 'gemini-4-neon-high', 'fix-price', 'high', 'agy')
+  store.accept(agyWrite, 'Fix price')
+  store.finish(agyWrite.id, 1, 'error', 'agy turn failed: Post "https://example.com": Proxy Authentication Required')
+  store.accept(store.byName('fix-price'), 'Retry fix price')
+  store.finish(agyWrite.id, 2, 'error', 'CLI returned no final result')
+
+  const ok = store.create('fix-price-b', dir, 'cursor-agent', 'fix-price-b', null, 'cursor-agent')
+  store.accept(ok, 'Fix price b')
+  store.finish(ok.id, 1, 'done', 'Waiting for manager')
+  store.done('fix-price-b', { result: 'pass', why: 'tests green' })
+
+  const agyReview = store.create('fix-price-b-review', dir, 'gemini-4-neon-high', 'Review', 'high', 'agy')
+  store.stmt('INSERT INTO collaboration(cid,parent,parent_turn) VALUES (?,?,?)').run(agyReview.id, ok.id, 1)
+  store.accept(agyReview, 'Review diff')
+  store.finish(agyReview.id, 1, 'error', 'CLI returned no final result')
+
+  const closedFail = store.create('closed-adapter', dir, 'gemini-4-neon-high', 'closed-adapter', 'high', 'agy')
+  store.accept(closedFail, 'Another task')
+  store.finish(closedFail.id, 1, 'error', 'CLI returned no final result')
+  store.done('closed-adapter', { result: 'fail', why: 'adapter failed' })
+
+  const groups = summarize(ticketRecords(store))
+  const cursorGroup = groups.find(g => g.worker === 'cursor-agent')
+  assert.equal(cursorGroup.tickets, 1)
+  assert.equal(cursorGroup.pass, 1)
+  assert.equal(cursorGroup.passRate, 1)
+  assert.equal(cursorGroup.infraFailures, 0)
+
+  const agyWriteGroup = groups.find(g => g.worker === 'agy' && g.role === 'write')
+  assert.equal(agyWriteGroup.tickets, 0)
+  assert.equal(agyWriteGroup.fail, 0)
+  assert.equal(agyWriteGroup.blocked, 1)
+  assert.equal(agyWriteGroup.passRate, null)
+  assert.equal(agyWriteGroup.infraFailures, 3)
+
+  const agyReviewGroup = groups.find(g => g.worker === 'agy' && g.role === 'review')
+  assert.equal(agyReviewGroup.tickets, 0)
+  assert.equal(agyReviewGroup.passRate, null)
+  assert.equal(agyReviewGroup.infraFailures, 1)
 })
 
 test('quota snapshots normalize windows and flag tight budgets', () => {

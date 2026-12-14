@@ -6,10 +6,12 @@ import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { claudeAttachments, describeAttachments, formatAttachmentPrompt } from '../lib/attachments.mjs'
+import { Crew } from '../lib/crew.mjs'
 import { repo } from '../lib/paths.mjs'
-import { classify } from '../lib/problems.mjs'
+import { classify, infra } from '../lib/problems.mjs'
+import { resolveCli } from '../lib/spawn-cli.mjs'
 import { Store } from '../lib/store.mjs'
-import { agyModel, claudeResetEpoch } from '../lib/stream-workers.mjs'
+import { AgySession, agyModel, claudeResetEpoch, handleAgyEvent } from '../lib/stream-workers.mjs'
 import { presets, validateTemplate } from '../lib/templates.mjs'
 import { createTree } from '../lib/worktree.mjs'
 import { writeFakeCli } from './harness.mjs'
@@ -228,6 +230,7 @@ test('agy streamTurn hides prompt from argv/ps, resolves models, deduplicates ac
 
   assert.equal(calls[0].args.some(a => a.includes('TOP_SECRET_PROMPT_88421')), false)
   assert.equal(calls[0].psCmd.includes('TOP_SECRET_PROMPT_88421'), false)
+  assert.ok(calls[0].args.includes('--dangerously-skip-permissions'))
   assert.ok(calls[0].args.includes('gemini-4-argon-high'))
   assert.equal(calls[0].args.includes('--effort'), false)
   assert.deepEqual(calls[0].addDirs, [attachA, attachB])
@@ -429,4 +432,187 @@ test('site/deploy.sh remote verification block logs unified diff and HTTP status
 
   const ok = await exec(harnessSh, [], { env: { ...process.env, PATH: bin + ':' + process.env.PATH } })
   assert.match(ok.stdout, /Verified/)
+})
+
+test('handleAgyEvent recovers streamed text_delta when result.response is empty and surfaces denied_actions clearly', () => {
+  const events = []
+  let bound = null
+  const ctx = {
+    bind: (id, transport) => { bound = { id, transport } },
+    event: (kind, payload, detail) => events.push({ kind, payload, detail })
+  }
+  const makeState = () => ({
+    transport: 'agy-stream',
+    persistent: true,
+    turnCount: 1,
+    conversationId: null,
+    seenActiveResponse: new Set(),
+    stepTexts: new Map(),
+    lastAssistantText: '',
+    sawUsage: false,
+    completed: false,
+    reply: undefined,
+    failure: undefined,
+    resultError: ''
+  })
+
+  const s1 = makeState()
+  handleAgyEvent({ event: 'init', conversation_id: 'conv-delta' }, s1, ctx)
+  handleAgyEvent({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Fixed ' } }, s1, ctx)
+  handleAgyEvent({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'price.js\n', duration_seconds: 1.2, usage: { input_tokens: 100, cache_read_tokens: 50 } } }, s1, ctx)
+  handleAgyEvent({ event: 'result', result: { conversation_id: 'conv-delta', status: 'SUCCESS', response: '', num_turns: 1 } }, s1, ctx)
+  assert.equal(bound.id, 'conv-delta')
+  assert.equal(s1.completed, true)
+  assert.equal(s1.reply, 'Fixed price.js\n')
+  assert.equal(s1.failure, undefined)
+
+  const s2 = makeState()
+  handleAgyEvent({ event: 'init', conversation_id: 'conv-denied' }, s2, ctx)
+  handleAgyEvent({ event: 'step_update', step_update: { step_index: 2, state: 'ERROR', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'node --test' }, error: { type: 'TOOL_ERROR', message: 'permission check failed for unsandboxed "node --test"' } } } }, s2, ctx)
+  handleAgyEvent({ event: 'result', result: { conversation_id: 'conv-denied', status: 'SUCCESS', response: '', denied_actions: [{ action: 'command', display_name: 'Bash' }] } }, s2, ctx)
+  assert.equal(s2.completed, true)
+  assert.equal(s2.reply, '')
+  assert.match(s2.failure, /agy permission denied \(Bash\)/)
+  assert.equal(classify(s2.failure).class, 'adapter')
+  assert.ok(infra.includes(classify(s2.failure).class))
+})
+
+test('AgySession passes --dangerously-skip-permissions by default and allows opting out via skipPermissions=false', async t => {
+  const dir = makeTemp(t)
+  const bin = join(dir, 'bin')
+  const work = join(dir, 'work')
+  mkdirSync(bin)
+  mkdirSync(work)
+  writeFakeCli(bin, 'agy', [
+    "import { appendFileSync } from 'node:fs'",
+    "import { createInterface } from 'node:readline'",
+    "import { join } from 'node:path'",
+    'const args = process.argv.slice(2)',
+    'const emit = o => console.log(JSON.stringify(o))',
+    "if (args.includes('/usage')) { emit({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } }); process.exit(0) }",
+    "appendFileSync(join(process.cwd(), 'agy-args.jsonl'), JSON.stringify(args) + '\\n')",
+    "emit({ event: 'init', conversation_id: 'conv-perm-1' })",
+    'for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {',
+    '  if (!line.trim()) continue',
+    "  emit({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'ok\\n' } })",
+    "  emit({ event: 'result', result: { conversation_id: 'conv-perm-1', status: 'SUCCESS', response: 'ok\\n' } })",
+    '}'
+  ])
+
+  const code = [
+    "import { AgySession } from './lib/stream-workers.mjs'",
+    'const cfg = JSON.parse(process.argv[1])',
+    'const ctx = { cwd: cfg.work, signal: new AbortController().signal, owner() {}, ready() {}, bind() {}, event() {} }',
+    'const s1 = AgySession.launch({ cwd: cfg.work, marker: cfg.marker + "1", review: false, addDirs: [] })',
+    'const r1 = await s1.runTurn(ctx, "hi", { model: null, effortFlag: null })',
+    'const matchesTrue = s1.matches({ cwd: cfg.work, model: undefined, effortFlag: undefined, review: false, skipPermissions: true, addDirs: [] })',
+    'const matchesFalse = s1.matches({ cwd: cfg.work, model: undefined, effortFlag: undefined, review: false, skipPermissions: false, addDirs: [] })',
+    'await s1.close()',
+    'const s2 = AgySession.launch({ cwd: cfg.work, marker: cfg.marker + "2", review: true, skipPermissions: false, addDirs: [] })',
+    'const r2 = await s2.runTurn(ctx, "review", { model: null, effortFlag: null })',
+    'await s2.close()',
+    'console.log(JSON.stringify({ r1, r2, matchesTrue, matchesFalse }))'
+  ].join('\n')
+
+  const out = await runInChild(
+    { PATH: bin + delimiter + process.env.PATH },
+    code,
+    { work, marker: join(dir, 'marker') }
+  )
+  assert.equal(out.r1, 'ok\n')
+  assert.equal(out.r2, 'ok\n')
+  assert.equal(out.matchesTrue, true)
+  assert.equal(out.matchesFalse, false)
+  const logged = readFileSync(join(work, 'agy-args.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(logged.length, 2)
+  assert.equal(logged[0].includes('--dangerously-skip-permissions'), true)
+  assert.equal(logged[1].includes('--dangerously-skip-permissions'), false)
+})
+
+test('crew.review allows reviewing an errored writer turn with verifiable worktree changes after adapter/infra failure, while still refusing errored turns with no work', async t => {
+  const dir = makeTemp(t)
+  const mainRepo = join(dir, 'repo')
+  const stateDir = join(dir, 'state')
+  mkdirSync(mainRepo)
+  mkdirSync(stateDir)
+  execFileSync('git', ['init', '-q'], { cwd: mainRepo })
+  writeFileSync(join(mainRepo, 'price.js'), 'export const p = 1\n')
+  execFileSync('git', ['add', 'price.js'], { cwd: mainRepo })
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-qm', 'init'], { cwd: mainRepo })
+
+  const store = new Store(false, join(stateDir, 'tickets.sqlite'))
+  t.after(() => store.db.close())
+  const crew = new Crew(store, { reserve: () => false, release() {} }, () => ({
+    worker: 'agy',
+    allow: ['agy', 'codex'],
+    repoPath: mainRepo,
+    entries: {}
+  }))
+
+  const tree = createTree(mainRepo, stateDir, 'fix-price')
+  const w1 = store.create('fix-price', tree.cwd, 'gemini-4-neon-high', 'fix-price', 'high', 'agy')
+  store.stmt('INSERT INTO collaboration(cid,worktree,branch,baseline) VALUES (?,?,?,?)').run(
+    w1.id, tree.worktree, tree.branch, JSON.stringify({ head: 'HEAD', branch: tree.branch, files: {} })
+  )
+  store.accept(w1, 'Fix price calculation')
+  writeFileSync(join(tree.cwd, 'price.js'), 'export const p = 2\n')
+  store.finish(w1.id, 1, 'error', 'CLI returned no final result')
+  assert.equal(store.problem(w1.id, 1).class, 'adapter')
+
+  const reviewReceipt = await crew.review({ name: 'fix-price', by: 'codex' })
+  assert.equal(reviewReceipt.reviewMode, 'blind')
+  assert.equal(store.meta(store.byName(reviewReceipt.name).id).parent, w1.id)
+
+  const w2 = store.create('no-work', mainRepo, 'gemini-4-neon-high', 'no-work', 'high', 'agy')
+  store.stmt('INSERT INTO collaboration(cid,files) VALUES (?,?)').run(w2.id, JSON.stringify([]))
+  store.accept(w2, 'Attempt with no diff')
+  store.finish(w2.id, 1, 'error', 'CLI returned no final result')
+  await assert.rejects(crew.review({ name: 'no-work', by: 'codex' }), /Review needs a completed writer turn/)
+
+  const w3 = store.create('worker-err', mainRepo, 'gemini-4-neon-high', 'worker-err', 'high', 'agy')
+  store.stmt('INSERT INTO collaboration(cid,files) VALUES (?,?)').run(w3.id, JSON.stringify([{ path: 'price.js', status: 'M' }]))
+  store.accept(w3, 'Worker failure')
+  store.finish(w3.id, 1, 'error', 'pi settled without an assistant message')
+  await assert.rejects(crew.review({ name: 'worker-err', by: 'codex' }), /Review needs a completed writer turn/)
+})
+
+test('resolveCli probes ~/.local/bin fallback when PATH omits it while keeping PATH priority', { skip: process.platform === 'win32' }, async t => {
+  const dir = makeTemp(t)
+  const fakeHome = join(dir, 'home')
+  const localBin = join(fakeHome, '.local', 'bin')
+  const pathBin = join(dir, 'path-bin')
+  const emptyBin = join(dir, 'empty-bin')
+  mkdirSync(localBin, { recursive: true })
+  mkdirSync(pathBin, { recursive: true })
+  mkdirSync(emptyBin, { recursive: true })
+
+  const localAgy = writeFakeCli(localBin, 'agy', [
+    'const args = process.argv.slice(2)',
+    "if (args.includes('--version')) { console.log('1.5.30'); process.exit(0) }",
+    "if (args.includes('models')) { console.log('gemini-4-neon-high\\tGemini 4 Neon'); process.exit(0) }",
+    "console.log('{}')"
+  ])
+  const pathAgy = writeFakeCli(pathBin, 'agy', ["console.log('path-agy')"])
+
+  assert.equal(
+    resolveCli('agy', { env: { PATH: emptyBin, HOME: fakeHome }, platform: 'linux' }),
+    localAgy
+  )
+  assert.equal(
+    resolveCli('agy', { env: { PATH: pathBin + ':' + emptyBin, HOME: fakeHome }, platform: 'linux' }),
+    pathAgy
+  )
+
+  const detected = await runInChild(
+    { PATH: emptyBin + ':' + join(process.execPath, '..'), HOME: fakeHome, BROCO_HOST_HOME: fakeHome },
+    [
+      "import { detectCli } from './lib/detect.mjs'",
+      'const info = await detectCli("agy", process.cwd(), { refresh: true })',
+      'console.log(JSON.stringify({ installed: info.installed, loginStatus: info.loginStatus, version: info.version, models: info.models.map(m => m.id) }))'
+    ].join('\n')
+  )
+  assert.equal(detected.installed, true)
+  assert.equal(detected.loginStatus, 'ready')
+  assert.equal(detected.version, '1.5.30')
+  assert.deepEqual(detected.models, ['gemini-4-neon-high'])
 })
